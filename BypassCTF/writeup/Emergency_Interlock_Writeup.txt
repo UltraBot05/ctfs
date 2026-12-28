@@ -1,0 +1,664 @@
+"""
+================================================================================
+ CHALLENGE : Emergency Interlock (100)  -  BYPASS CTF
+ GIVEN     : Emergency_Interlock.vcd
+ FLAG      : BYPASS_CTF{0n3_m0r3_h34r78347}
+================================================================================
+
+HOW TO REGENERATE THE FLAG
+--------------------------
+This .txt file is also a valid Python 3 script. Put it in the same folder as
+Emergency_Interlock.vcd and run:
+
+    python -m pip install numpy          (only needed for note 19, the audio)
+    python Emergency_Interlock.txt
+
+or give the path:  python Emergency_Interlock.txt path/to/Emergency_Interlock.vcd
+
+Nothing is hardcoded: every value is recomputed from the .vcd file.
+
+WALKTHROUGH
+-----------
+1. The .vcd is a logic-analyser dump (clk, valid, reset, cal, module, line) plus
+   two $comment blocks:
+     CONTROL4 = JSON that explains the line protocol
+     NOTES4   = base64 JSON holding 21 encrypted records ("sealed field notes")
+
+2. Decode the waveform. For each of the 10 modules:
+     - sample only on that module's clock edge (rising / falling)
+     - reset=1 starts a new word and gives the line's starting level
+     - valid=1 and reset=0 gives one line sample (9 per word: 8 data + even parity)
+     - the bits are differential: a line toggle means 0 or 1, unknown per module
+     - bit order (LSB/MSB first) is also unknown per module
+   Try all 4 conventions and keep the one that decodes the calibration words to
+   150,59,208 with good parity. The 10 x 9 data bytes in hex are the TOKEN.
+
+3. Unseal the notes. For record n:
+     key       = SHA256(previous_answer || salt)
+     keystream = HMAC-SHA256(key, uint16be(n) || uint32be(counter)), counter 0,1,..
+     plaintext = zlib_inflate(base64(body) XOR keystream), checked with SHA256
+   Record 1 uses the TOKEN. Records 1-20 are puzzles, and each answer unlocks the
+   next record. Record 21 is the flag.
+
+4. The 20 puzzles and the method used (see note1() .. note20()):
+     1  affine sensors, mixed models   permutation search + RANSAC, B picks the model
+     2  maze with keys/doors/switches  Dijkstra over (pos,keys,doors,switches,t mod 5)
+     3  damaged canonical Huffman      brute-force lengths and bursts, check CRC32
+     4  VM with unknown opcodes        try opcode maps, derive export bus, run backwards
+     5  Mealy machine                  constraint propagation, 2nd outputs not trusted
+     6  FIR filter, rotated ring       RANSAC kernel, try rotations, check CRC32
+     7  reversible cellular automaton  brute-force rule and rotation, rewind
+     8  packed VM                      recover field order and masks, reuse note 4
+     9  6x6 tomography                 RANSAC linear solve with trusted totals
+    10  parity card                    GF(2) Gaussian elimination
+    11  quadratic S-box                RANSAC over GF(2) for each output bit
+    12  rational function mod p        RANSAC linear solve
+    13  a*cell[j]+b updates            fit each label by majority vote, rewind
+    14  bit permutation + parity       pairwise XOR matching, then GF(2) solve
+    15  scrambled instruction slots    majority masks, try opcode maps, rewind
+    16  polynomial over F257           RANSAC linear solve
+    17  6-channel affine chain mod 31  label permutation, RANSAC matrix, unchain
+    18  order-11 linear recurrence     RANSAC on the first post-seed value
+    19  dual-tone audio                tone codebook from training, fit timing, CRC32
+    20  affine maps mod 65537          fit by majority vote, rewind
+================================================================================
+"""
+import re,base64,json,sys,os,itertools,hashlib,hmac,zlib,random,heapq,time
+from collections import Counter
+sys.stdout.reconfigure(encoding='utf-8')
+here=os.path.dirname(os.path.abspath(__file__))
+path=sys.argv[1] if len(sys.argv)>1 else os.path.join(here,'Emergency_Interlock.vcd')
+
+# ---------------------------------------------------------------- stage 0: VCD
+t=open(path).read()
+ctl=json.loads(re.search(r'\$comment CONTROL4 (.*?) \$end',t,re.S)[1])
+notes=json.loads(base64.b64decode(re.search(r'\$comment NOTES4 (.*?)\s*\$end',t,re.S)[1]))
+b=re.sub(r'\$comment.*?\$end','',t,flags=re.S).split('$enddefinitions $end')[1]
+st={};edges=[];prev=None
+def flush():
+    global prev
+    c=st.get('!')
+    if prev is not None and c!=prev: edges.append(('rising' if c=='1' else 'falling',dict(st)))
+    prev=c
+first=True
+for l in b.split():
+    if l[0]=='#':
+        if not first: flush()
+        first=False
+    elif l[0]=='b': pend=l[1:]
+    elif l=='%': st['%']=pend
+    else: st[l[1]]=l[0]
+flush()
+words={}
+for m in ctl['modules']:
+    i=m['module'];ws=[]
+    for e,s in edges:
+        if e!=m['sampling_edge'] or 'x' in s['%'] or int(s['%'],2)!=i: continue
+        if s['#']=='1': ws.append([s['$'],s['&'],''])
+        elif s['"']=='1': ws[-1][2]+=s['&']
+    words[i]=ws
+tok=b''
+for m in ctl['modules']:
+    sols=[]
+    for order in 'LM':
+        for tog in '01':
+            out=[];ok=True
+            for cal,start,line in words[m['module']]:
+                p=start;bits=''
+                for c in line: bits+= tog if c!=p else str(1-int(tog)); p=c
+                ok&=bits.count('1')%2==0
+                d=bits[:8]; out.append(int(d[::-1] if order=='L' else d,2))
+            if ok and out[:3]==m['training_bytes']: sols.append((order,tog,bytes(out[3:])))
+    tok+=sols[0][2]
+tok=tok.hex(); print('TOKEN',tok)
+def dec(n,prev):
+    p=notes['pages'][n-1]; key=hashlib.sha256(prev.encode()+bytes.fromhex(notes['salt'])).digest()
+    c=base64.b64decode(p['body']);ks=b'';i=0
+    while len(ks)<len(c): ks+=hmac.new(key,n.to_bytes(2,'big')+i.to_bytes(4,'big'),hashlib.sha256).digest();i+=1
+    d=zlib.decompress(bytes(a^b for a,b in zip(c,ks))); assert hashlib.sha256(d).hexdigest()==p['sha256']; return d.decode()
+
+# ---------------------------------------------------------------- note 1
+def solve_mod(rows,ys,p=1000003):
+    n=len(rows);M=[[v%p for v in r]+[y%p] for r,y in zip(rows,ys)]
+    for c in range(n):
+        q=next((r for r in range(c,n) if M[r][c]),None)
+        if q is None: return None
+        M[c],M[q]=M[q],M[c];inv=pow(M[c][c],-1,p);M[c]=[v*inv%p for v in M[c]]
+        for r in range(n):
+            if r!=c and M[r][c]:
+                f=M[r][c];M[r]=[(a-f*b)%p for a,b in zip(M[r],M[c])]
+    return [ (r[-1]+p//2)%p-p//2 for r in M]
+def note1(ev):
+    cal=ev['calibration.json'];A=ev['instrument-a.json'];B=ev['instrument-b.json']
+    perms=[]
+    for perm in itertools.permutations(range(8)):
+        bad=0
+        for f in cal['feature_pairs']:
+            if any(f['sensor_b'][i]!=f['canonical'][perm[i]] for i in range(8)):
+                bad+=1
+                if bad>cal['feature_pair_faults']: break
+        else: perms.append(perm)
+    assert len(perms)==1; perm=perms[0]
+    q=cal['quantum']
+    gb=[(g,b) for g in cal['gain_options'] for b in range(cal['bias_bounds'][0],cal['bias_bounds'][1]+1)
+        if sum((g*r['level']+b)//q*q!=r['reading'] for r in cal['gain_calibration'])==cal['gain_faults']]
+    R=[([1]+r['features'],r['reading'],r['id']) for r in A['rows']]
+    rng=random.Random(1);models=set()
+    ev1=lambda m,x:sum(a*b for a,b in zip(m,x))
+    while len(models)<2:
+        s=rng.sample(R,9);m=solve_mod([r[0] for r in s],[r[1] for r in s])
+        if m and max(map(abs,m))<=27 and sum(ev1(m,x)==y for x,y,_ in R)>=15: models.add(tuple(m))
+    out=[]
+    for m in models:
+        ra=[i for x,y,i in R if ev1(m,x)!=y]
+        for g,b in gb:
+            rb=[]
+            for r in B['rows']:
+                f=[0]*8
+                for i in range(8): f[perm[i]]=r['features'][i]
+                if (g*ev1(m,[1]+f)+b)//q*q!=r['reading']: rb.append(r['id'])
+            if len(ra)==A['bad_count'] and len(rb)==B['bad_count']:
+                j=lambda v:','.join(map(str,v))
+                out.append(f"{j(m)}|{j(perm)}|{g},{b}|{j(sorted(ra+rb))}")
+    assert len(out)==1,out; return out[0]
+
+# ---------------------------------------------------------------- note 2
+def note2(ev):
+    L=ev['labyrinth.json'];g=L['rows']
+    S=next((r,c) for r,x in enumerate(g) for c,y in enumerate(x) if y=='S')
+    h=[(0,'',S,0,0,0)];seen=set()
+    while h:
+        t,s,(r,c),K,D,W=heapq.heappop(h)
+        if g[r][c]=='X': return f'{t}|{s}'
+        k=(r,c,K,D,W,t%5)
+        if k in seen: continue
+        seen.add(k)
+        if t>=L['time_limit']: continue
+        for m,dr,dc in (('D',1,0),('L',0,-1),('R',0,1),('U',-1,0),('W',0,0)):
+            if m=='W': heapq.heappush(h,(t+1,s+m,(r,c),K,D,W));continue
+            a,b=r+dr,c+dc;x=g[a][b];K2,D2,W2=K,D,W
+            if x=='#': continue
+            n=t+(3 if x=='~' else 1)
+            if x in 'abc': K2|=1<<'abc'.index(x)
+            if x in 'ABC':
+                i=1<<'ABC'.index(x)
+                if not K&i: continue
+                D2|=i
+            if x in '1234': W2^=1<<int(x)-1
+            if x=='!' and W!=15 or x=='%' and W&5!=5 or x=='?' and n%5>1: continue
+            if x=='X' and not(K==D==7 and W==15): continue
+            if n<=L['time_limit']: heapq.heappush(h,(n,s+m,(a,b),K2,D2,W2))
+
+# ---------------------------------------------------------------- note 3
+def note3(ev):
+    T=ev['telegraph.json'];tx=T['transmitted_bits'];n=len(tx);L=T['lanes'];out=set()
+    pos=[p for l in range(L) for p in range(l,n,L)]   # pos[i]=original index of transmitted bit i
+    miss=sorted(k for k,v in T['partial_lengths'].items() if v is None)
+    def bursts(w): return [(s,l) for l in T['burst_lengths'] for s in range(w[0],w[1]-l+1)]
+    w1,w2=T['burst_windows']
+    for pm in set(itertools.permutations(T['erased_length_multiset'])):
+        ln=dict(T['partial_lengths']);ln.update(zip(miss,pm))
+        code=0;pl=0;tab={}
+        for l,c in sorted((l,c) for c,l in ln.items()):
+            code<<=l-pl;pl=l;tab[format(code,f'0{l}b')]=c;code+=1
+        if max(map(len,tab))>pl or len(tab)!=len(ln): continue
+        for b1 in bursts(w1):
+            for b2 in bursts(w2):
+                o=[None]*n
+                for i,c in enumerate(tx):
+                    f=any(s<=i<s+l for s,l in (b1,b2)); o[pos[i]]=c if not f else '10'[int(c)]
+                cur='';txt=''
+                for c in o:
+                    cur+=c
+                    if cur in tab: txt+=tab[cur];cur=''
+                if not cur and len(txt)==T['plaintext_length'] and zlib.crc32(txt.encode())==T['crc32']:
+                    out.add(f"{txt}|{b1[0]}:{b1[1]},{b2[0]}:{b2[1]}|"+','.join(f'{k}:{ln[k]}' for k in miss))
+    assert len(out)==1,out
+    return out.pop()
+
+# ---------------------------------------------------------------- note 4
+def note4(ev,N=20):
+    tr=ev['calibration.json']['compound_traces'];P=ev['program.json']
+    ins=P['instructions'];term=next(v for k,v in P.items() if k!='instructions' and isinstance(v,str))
+    allins=ins+[i for t in tr for i in t['instructions']]
+    ops=sorted({i[0] for i in allins})
+    names=['XOR','ADD','ROL','SWAP','MIX','MUL','XORMIX'];REG={'SWAP','MIX','XORMIX'}
+    def step(r,n,a,b,inv=False):
+        if n=='XOR': r[a]^=b
+        elif n=='ADD': r[a]=(r[a]+(-b if inv else b))%256
+        elif n=='ROL':
+            k=b%8; k=(8-k)%8 if inv else k; r[a]=((r[a]<<k)|(r[a]>>(8-k)))&255
+        elif n=='SWAP': r[a],r[b]=r[b],r[a]
+        elif n=='MIX': r[a]=(r[a]+(-r[b] if inv else r[b]))%256
+        elif n=='MUL': r[a]=r[a]*(pow(b|1,-1,256) if inv else b|1)%256
+        else: r[a]^=r[b]
+    canreg={o:all(b<N and a!=b for op,a,b in allins if op==o) for o in ops}
+    sols=[]
+    for pm in itertools.permutations(names):
+        m=dict(zip(ops,pm))
+        if any(m[o] in REG and not canreg[o] for o in ops): continue
+        cand=[set(range(N)) for _ in range(N)]
+        for t in tr:
+            r=list(bytes.fromhex(t['before']))
+            for o,a,b in t['instructions']:
+                if m[o] in REG and b>=N: break
+                step(r,m[o],a,b)
+            e=bytes.fromhex(t['exported_after'])
+            for s in range(N): cand[s]={c for c in cand[s] if r[c]==e[s]}
+            if not all(cand): break
+        else:
+            perm=[min(c) for c in cand]; assert sorted(perm)==list(range(N))
+            r=[0]*N
+            for s,v in enumerate(bytes.fromhex(term)): r[perm[s]]=v
+            for o,a,b in reversed(ins): step(r,m[o],a,b,True)
+            sols.append(bytes(r).hex()+'|'+','.join(map(str,perm))+'|'+','.join(f'{o}:{m[o]}' for o in ops))
+    assert len(sols)==1,sols
+    return sols[0]
+
+# ---------------------------------------------------------------- note 5
+def note5(ev):
+    C=ev['compound-traces.json'];R=ev['recording.json'];S=C['states'];tr=C['traces']
+    O={(t['start'],t['inputs'][0]):t['outputs'][0] for t in tr}
+    T={k:set(S) for k in O}; assert len(O)==len(S)*4
+    def prop(T):
+        ch=True
+        while ch:
+            ch=False
+            for t in tr:
+                n=len(t['inputs']);F=[{t['start']}]
+                for i,a in enumerate(t['inputs']):
+                    nx=set().union(*(T[s,a] for s in F[-1]))
+                    if i+1==n: nx&={t['end']}
+                    elif i+1>=2: nx={s for s in nx if O[s,t['inputs'][i+1]]==t['outputs'][i+1]}
+                    F.append(nx)
+                    if not nx: return None
+                B=F[n]
+                for i in range(n-1,-1,-1):
+                    a=t['inputs'][i]; F[i]={s for s in F[i] if T[s,a]&B}
+                    if not F[i]: return None
+                    if len(F[i])==1:
+                        s=next(iter(F[i])); new=T[s,a]&B
+                        if new!=T[s,a]: T[s,a]=new;ch=True
+                    B=F[i]
+        return T
+    sols=[]
+    def go(T):
+        T=prop(T)
+        if T is None: return
+        k=min((k for k in T if len(T[k])>1),key=lambda k:len(T[k]),default=None)
+        if k is None: sols.append({k:next(iter(v)) for k,v in T.items()});return
+        for v in sorted(T[k]): U={a:set(b) for a,b in T.items()};U[k]={v};go(U)
+    go(T);out=[]
+    for M in sols:
+        s=R['initial'];txt=''
+        for e in R['encoded']:
+            a=[a for a in 'ABCD' if O[s,a]==e]
+            if len(a)!=1: break
+            txt+=a[0];s=M[s,a[0]]
+        else:
+            if s==R['terminal'] and zlib.crc32(txt.encode())==R['crc32']:
+                ser='\n'.join(f'{q},{a},{O[q,a]},{M[q,a]}' for q in S for a in 'ABCD')
+                out.append(txt+'|'+hashlib.sha256(ser.encode()).hexdigest())
+    assert len(out)==1,out
+    return out[0]
+
+# ---------------------------------------------------------------- note 6
+def note6(ev):
+    C=ev['impulse-calibration.json'];R=ev['shuffled-ring.json'];tr=C['trials'];K=C['kernel_length']
+    rng=random.Random(2);ks=set()
+    for _ in range(3000):
+        s=rng.sample(tr,K)
+        m=solve_mod([x[1:]+[1] for x,_ in s],[y-x[0] for x,y in s])
+        if not m: continue
+        k=[1]+m[:-1];b=m[-1]
+        if max(map(abs,k))>3 or abs(b)>50: continue
+        if sum(sum(p*q for p,q in zip(k,x))+b!=y for x,y in tr)==C['faults']: ks.add((tuple(k),b))
+    out=set()
+    for k,b in ks:
+        S=R['samples'];n=len(S)
+        for r in range(n):
+            h=list(R['history_oldest_first'])
+            for y in S[r:]+S[:r]:
+                v=y-b-sum(k[i]*h[-i] for i in range(1,K))
+                if not 32<=v<127: break
+                h.append(v)
+            else:
+                t=bytes(h[K-1:])
+                if zlib.crc32(t)==R['message_crc32']: out.add(t.decode()+'|'+','.join(map(str,k+(b,))))
+    assert len(out)==1,out
+    return out.pop()
+
+# ---------------------------------------------------------------- note 7
+def note7(ev):
+    L=ev['loom.json'];W=L['width'];mask=(1<<W)-1;cands=[]
+    rot=lambda x,k:((x<<k)|(x>>(W-k)))&mask if k else x      # integer rotate left
+    def F(x,rule):
+        l,r=rot(x,1),rot(x,W-1)      # left neighbour of bit i is bit i-1, right is i+1
+        o=0
+        for i in range(8):
+            if rule>>i&1: o|=(l if i&4 else ~l)&(x if i&2 else ~x)&(r if i&1 else ~r)
+        return o&mask
+    def fwd(A,B,n,rule):
+        for _ in range(n): A,B=B,A^F(B,rule)
+        return A,B
+    for rule in range(256):
+        a=[fwd(*c['initial'],c['steps'],rule) for c in L['calibration']]
+        for k in range(W):
+            if all([rot(v,k) for v in s]==c['exported'] for s,c in zip(a,L['calibration'])):
+                A,B=(rot(v,(W-k)%W) for v in L['exported_terminal'])
+                for _ in range(L['main_steps']): A,B=B^F(A,rule),A
+                mir=sum((rule>>i&1)<<((i&1)<<2|i&2|i>>2) for i in range(8))
+                for ru in (rule,mir):
+                    for kk in (k,(W-k)%W): cands.append(f'{ru},{kk},{A},{B}')
+    return cands   # orientation conventions; the next note's SHA-256 picks the right one
+
+# ---------------------------------------------------------------- note 8
+def note8(ev):
+    fx=ev['assembler-fixtures.json'];CT=ev['compound-traces.json'];best=[]
+    P=ev['program.bin'];P=base64.b64decode(P['base64'] if isinstance(P,dict) else P)
+    for o in itertools.permutations(range(3)):
+        mk=[];cnt=None
+        for j in range(3):
+            mk.append(Counter(f['logical'][o[j]]^bytes.fromhex(f['packed'])[j] for f in fx['fixtures']).most_common(1)[0][0])
+        bad=sum(any(f['logical'][o[j]]^mk[j]!=bytes.fromhex(f['packed'])[j] for j in range(3)) for f in fx['fixtures'])
+        if bad==fx['faults']: best.append((o,mk))
+    assert len(best)==1; o,mk=best[0]
+    def unpack(d):
+        r=[]
+        for i in range(0,len(d),3):
+            x=[0]*3
+            for j in range(3): x[o[j]]=d[i+j]^mk[j]
+            r.append(x)
+        return r
+    tr=[dict(t,instructions=unpack(bytes.fromhex(t['packed_stream']))) for t in CT['traces']]
+    a,b,c=note4({'calibration.json':{'compound_traces':tr},
+        'program.json':{'instructions':unpack(P),'t':ev['terminal.json']['exported']}},CT['registers']).split('|')
+    j=lambda v:','.join(map(str,v))
+    return '|'.join([a,j(o),j(mk),b,c])
+
+# ---------------------------------------------------------------- note 9
+def lin_solve(rows,ys,nv,p=1000003):
+    """unique solution mod p of a (possibly redundant) system, centred; None if singular/inconsistent"""
+    M=[[v%p for v in r]+[y%p] for r,y in zip(rows,ys)];rk=0
+    for c in range(nv):
+        q=next((r for r in range(rk,len(M)) if M[r][c]),None)
+        if q is None: return None
+        M[rk],M[q]=M[q],M[rk];inv=pow(M[rk][c],-1,p);M[rk]=[v*inv%p for v in M[rk]]
+        for r in range(len(M)):
+            if r!=rk and M[r][c]:
+                f=M[r][c];M[r]=[(a-f*b)%p for a,b in zip(M[r],M[rk])]
+        rk+=1
+    if any(r[-1] for r in M[nv:]): return None
+    return [(r[-1]+p//2)%p-p//2 for r in M[:nv]]
+def note9(ev):
+    P=ev['projection.json'];w,h=P['width'],P['height'];ms=P['measurements'];nv=w*h
+    base=[[int(i//w==r) for i in range(nv)] for r in range(h)]+[[int(i%w==c) for i in range(nv)] for c in range(w)]
+    by=P['row_totals']+P['column_totals'];rng=random.Random(3)
+    while True:
+        s=rng.sample(ms,nv-(w+h-1))
+        x=lin_solve(base+[m['mask'] for m in s],by+[m['reading'] for m in s],nv)
+        if not x or min(x)<0 or max(x)>P['max_cell']: continue
+        bad=[m['id'] for m in ms if sum(a*b for a,b in zip(m['mask'],x))!=m['reading']]
+        if len(bad)==P['faults']: return ''.join(map(str,x))+'|'+','.join(sorted(bad))
+
+# ---------------------------------------------------------------- note 10
+def gf2_all(rows,n):
+    """rows: ints, bit n = rhs. returns (particular, nullspace basis) or None"""
+    piv={}
+    for r in rows:
+        for c,q in piv.items():
+            if r>>c&1: r^=q
+        v=r&((1<<n)-1)
+        if not v:
+            if r: return None
+            continue
+        c=v.bit_length()-1
+        for k in piv:
+            if piv[k]>>c&1: piv[k]^=r
+        piv[c]=r
+    x=sum(1<<c for c,q in piv.items() if q>>n&1);ns=[]
+    for f in range(n):
+        if f not in piv: ns.append((1<<f)|sum(1<<c for c,q in piv.items() if q>>f&1))
+    return x,ns
+def note10(ev):
+    P=ev['parity-card.json'];n=P['width']**2
+    rows=[(1<<int(k))|v<<n for k,v in P['known'].items()]
+    rows+=[sum(1<<c for c in p['cells'])|p['parity']<<n for p in P['parities']]
+    x,ns=gf2_all(rows,n);assert not ns
+    return ''.join(str(x>>i&1) for i in range(n))
+
+# ---------------------------------------------------------------- note 11
+def note11(ev):
+    P=ev['logic-samples.json'];ex=P['examples'];rng=random.Random(4)
+    mons=[0]+[1<<i for i in range(8)]+[1<<i|1<<j for i in range(8) for j in range(i)]
+    vec=lambda x:sum(1<<i for i,m in enumerate(mons) if x&m==m)
+    n=len(mons);box=[0]*256;errs=0
+    for b in range(8):
+        while True:
+            r=gf2_all([vec(x)|(y>>b&1)<<n for x,y in rng.sample(ex,n+3)],n)
+            if r is None or len(r[1])>3: continue
+            best=None
+            for m in range(1<<len(r[1])):
+                f=r[0]
+                for i,v in enumerate(r[1]):
+                    if m>>i&1:f^=v
+                e=sum((bin(f&vec(x)).count('1')^(y>>b))&1 for x,y in ex)
+                if e<len(ex)//7: best=f,e
+            if best: break
+        errs+=best[1]
+        for x in range(256): box[x]|=(bin(best[0]&vec(x)).count('1')&1)<<b
+    assert sorted(box)==list(range(256))
+    msg=bytes(box.index(c) for c in P['ciphertext']).decode('ascii')
+    return msg+'|'+bytes(box).hex()
+
+# ---------------------------------------------------------------- note 12
+def note12(ev):
+    P=ev['fractional.json'];p=P['prime'];a,b=P['numerator_degree']+1,P['denominator_degree'];R=P['rows'];rng=random.Random(5)
+    pv=lambda c,x:sum(k*pow(x,i,p) for i,k in enumerate(c))%p
+    while True:
+        s=rng.sample(R,a+b)
+        z=lin_solve([[pow(x,i,p) for i in range(a)]+[-y*pow(x,i,p) for i in range(b)] for x,y in s],[y*pow(x,b,p) for x,y in s],a+b,p)
+        if not z: continue
+        N=[v%p for v in z[:a]];D=[v%p for v in z[a:]]+[1]
+        bad=[x for x,y in R if (pv(N,x)-y*pv(D,x))%p]
+        if len(bad)==P['faults']: return '|'.join(','.join(map(str,v)) for v in (N,D,sorted(bad)))
+
+# ---------------------------------------------------------------- note 13
+def note13(ev):
+    P=next(iter(ev.values()));p=P['p'];L={}
+    n=len(P['terminal']);bad=0
+    for l in sorted({x[0] for x in P['probes']}):
+        pr=[(x,y) for q,x,y in P['probes'] if q==l];best=(0,)
+        for i in range(n):
+            for j in range(n):
+                if i==j: continue
+                pts=[(x[j],(y[i]-x[i])%p) for x,y in pr]
+                for (u,v),(s,t) in itertools.combinations(pts,2):
+                    if u==s: continue
+                    a=(v-t)*pow(u-s,-1,p)%p;b=(v-a*u)%p
+                    if not a: continue
+                    c=sum((a*x+b-d)%p==0 for x,d in pts)
+                    if c>best[0]: best=(c,i,j,a,b)
+        L[l]=best[1:]
+        bad+=sum(any((y[c]-x[c]-((best[3]*x[best[2]]+best[4]) if c==best[1] else 0))%p for c in range(n)) for x,y in pr)
+    x=list(P['terminal'])
+    for c in reversed(P['program']):
+        i,j,a,b=L[c];x[i]=(x[i]-a*x[j]-b)%p
+    s=','.join(map(str,x));assert hashlib.sha256(s.encode()).hexdigest()==P['answer_sha256']
+    return s
+
+# ---------------------------------------------------------------- note 14
+def note14(ev):
+    P=next(iter(ev.values()));pr=P['probes'];W=32;n=len(pr);full=(1<<n)-1
+    X=[sum((x>>i&1)<<t for t,(x,_) in enumerate(pr)) for i in range(W)]
+    Y=[sum((y>>i&1)<<t for t,(_,y) in enumerate(pr)) for i in range(W)]
+    pc=lambda v:min(bin(v).count('1'),n-bin(v).count('1'))
+    def pair(k,l): # {pi(k),pi(l)}
+        return set(min(((pc(Y[k]^Y[l]^X[a]^X[b]),a,b) for a in range(W) for b in range(a)))[1:])
+    pi=[]
+    for k in range(W):
+        s=pair(k,(k+1)%W)&pair(k,(k+2)%W);assert len(s)==1;pi.append(s.pop())
+    assert sorted(pi)==list(range(W))
+    rng=random.Random(6)
+    # parity mask m and constant c_k, from Y_k^X_pi(k) = m.x ^ c_k ; robustly by sampling
+    M=[];C=[]
+    for k in range(W):
+        z=Y[k]^X[pi[k]]
+        while True:
+            r=gf2_all([pr[t][0]|1<<W|(z>>t&1)<<(W+1) for t in rng.sample(range(n),W+4)],W+1)
+            if r is None or r[1]: continue
+            f=r[0]
+            if sum((bin(f&(x|1<<W)).count('1')^(z>>t))&1 for t,(x,_) in enumerate(pr))<=17: break
+        M.append(f&((1<<W)-1));C.append(f>>W)
+    assert len(set(M))==1;m=M[0];c=sum(b<<k for k,b in enumerate(C))
+    F=lambda x:sum(((x>>pi[k]^bin(x&m).count('1'))&1)<<k for k in range(W))^c
+    tgt=next(v for k,v in P.items() if k!='probes' and isinstance(v,list))
+    msg=b''
+    for y in tgt:
+        r=gf2_all([(m^(1<<pi[k]))|((y^c)>>k&1)<<W for k in range(W)],W);assert not r[1]
+        msg+=r[0].to_bytes(4,'little')
+    return msg.decode('ascii')
+
+# ---------------------------------------------------------------- note 15
+def note15(ev):
+    P=next(iter(ev.values()));A=P['assembly']
+    sol=[]
+    for o in itertools.permutations(range(4)):
+        mk=[Counter(l[o[j]]^p[j] for l,p in A).most_common(1)[0][0] for j in range(4)]
+        sol.append((sum(any(l[o[j]]^mk[j]!=p[j] for j in range(4)) for l,p in A),o,mk))
+    bad,o,mk=min(sol)
+    def un(p):
+        x=[0]*4
+        for j in range(4): x[o[j]]=p[j]^mk[j]
+        return x
+    def step(r,n,a,b,c,inv=False):
+        if n==0: r[a]^=r[b]^r[c]
+        elif n==1: r[a]=(r[a]+(r[c]-r[b] if inv else r[b]-r[c]))&255
+        elif n==2:
+            k=r[b]&7; k=-k&7 if inv else k; r[a]=(r[a]<<k|r[a]>>(8-k))&255
+        else: r[a],r[b]=r[b],r[a]
+    ops=sorted({l[0] for l,_ in A});ok=[]
+    for pm in itertools.permutations(range(4)):
+        m=dict(zip(ops,pm));e=0
+        for s,ins,t in P['traces']:
+            r=list(s)
+            for i in ins:
+                q,a,b,c=un(i);step(r,m[q],a,b,c)
+            e+=r!=t
+        ok.append((e,sorted(m.items())))
+    ok.sort();m=dict(ok[0][1])
+    r=list(P['terminal']) if not isinstance(P['terminal'],str) else list(bytes.fromhex(P['terminal']))
+    pg=P['program']
+    if isinstance(pg,str):
+        d=base64.b64decode(pg) if not re.fullmatch('[0-9a-f]+',pg) else bytes.fromhex(pg);pg=[d[i:i+4] for i in range(0,len(d),4)]
+    for i in reversed(pg):
+        q,a,b,c=un(i);step(r,m[q],a,b,c,True)
+    s=bytes(r).hex();assert hashlib.sha256(s.encode()).hexdigest()==P['answer_sha256']
+    return s
+
+# ---------------------------------------------------------------- note 16
+def note16(ev):
+    P=next(iter(ev.values()));p=P['p'];pr=P['probes'];rng=random.Random(7);n=len(pr[0][0])
+    f=lambda x:[1]+list(x)+[x[i]*x[j]%p for i in range(n) for j in range(i+1,n)]
+    R=[(f(x),y) for x,y in pr];nv=len(R[0][0])
+    while True:
+        s=rng.sample(R,nv);z=lin_solve([a for a,_ in s],[y for _,y in s],nv,p)
+        if z and sum((sum(a*b for a,b in zip(z,r))-y)%p!=0 for r,y in R)<=18:
+            t=','.join(str(v%p) for v in z)
+            assert hashlib.sha256(t.encode()).hexdigest()==P['answer_sha256'];return t
+
+# ---------------------------------------------------------------- note 17
+def note17(ev):
+    C=ev['calibration.json'];R=ev['capture.json'];p=C['modulus'];rng=random.Random(8)
+    perm,=[q for q in itertools.permutations(range(6)) if sum([l['canonical'][i] for i in q]!=l['exported'] for l in C['channel_labels'])==C['label_faults']]
+    def can(e):
+        r=[0]*6
+        for s in range(6): r[perm[s]]=e[s]
+        return r
+    S=[(x['stimulus']+[1],can(x['exported']),x['id']) for x in C['samples']]
+    while True:
+        s=rng.sample(S,7)
+        M=[lin_solve([a for a,_,_ in s],[b[k] for _,b,_ in s],7,p) for k in range(6)]
+        if None in M: continue
+        bad=sorted(i for a,b,i in S if any((sum(u*v for u,v in zip(M[k],a))-b[k])%p for k in range(6)))
+        if len(bad)<=9: break
+    prev=R['initial_feedback'];t=''
+    for e in R['blocks']:
+        y=can(e);x=lin_solve([m[:6] for m in M],[y[k]-M[k][6] for k in range(6)],6,p)
+        t+=''.join(R['alphabet'][(a-b)%p] for a,b in zip(x,prev));prev=y
+    assert zlib.crc32(t.encode())==R['crc32']
+    return t+'|'+','.join(bad)
+
+# ---------------------------------------------------------------- note 18
+def note18(ev):
+    P=next(iter(ev.values()));p=P['modulus'];k=P['order'];T=P['traces'];rng=random.Random(9)
+    def run(c,seed,n):
+        h=list(seed)
+        for _ in range(n): h.append(sum(a*b for a,b in zip(c,h[::-1]))%p)
+        return h[k:]
+    while True:
+        s=rng.sample(T,k);z=lin_solve([t[:k][::-1] for t in s],[t[k] for t in s],k,p)
+        if z and all(sum(a!=b for a,b in zip(run(z,t[:k],len(t)-k),t[k:]))==1 for t in T): break
+    seed=next(v for a,v in P.items() if a!='traces' and isinstance(v,list))
+    j=lambda v:','.join(str(x%p) for x in v)
+    return j(z)+'|'+j(run(z,seed,32))
+
+# ---------------------------------------------------------------- note 19
+def note19(ev):
+    import io,wave,numpy as np
+    def wav(n):
+        w=wave.open(io.BytesIO(base64.b64decode(ev[n])));return np.frombuffer(w.readframes(w.getnframes()),'<i2').astype(float),w.getframerate()
+    tr,fs=wav('training.wav');mn,_=wav('recording.wav');c=ev['terminal-card.json'];A=c['alphabet']
+    n=len(tr)//len(c['training_symbols']);k=n/c['nominal_training_samples'];F=c['nominal_frequency_candidates']
+    def tones(x):
+        t=np.arange(len(x))/fs;w=np.hanning(len(x))
+        e=[abs(np.sum(x*w*np.exp(-2j*np.pi*f/k*t)))/w.sum() for f in F]
+        o=np.argsort(e)[::-1];return tuple(sorted(F[q] for q in o[:2])),e[o[0]]+e[o[1]]
+    cb={s:tones(tr[i*n:(i+1)*n])[0] for i,s in enumerate(c['training_symbols'])};inv={v:s for s,v in cb.items()}
+    assert len(inv)==32
+    nz=np.nonzero(mn)[0];s0,e0=int(nz[0]),int(nz[-1])+1;L=e0-s0;N=len(c['sync'])+c['payload_symbols']+7
+    out={}
+    for d in c['actual_duration_delta_candidates']:
+        for first in (0,1):                       # 0: short symbol first, 1: long first
+            longs=N//2 if first==0 else (N+1)//2
+            for slack in range(-4,5):
+                if (L+slack-longs*d)%N: continue
+                sh=(L+slack-longs*d)//N;p=s0;t='';q=0
+                for i in range(N):
+                    m=sh+(d if i%2!=first else 0) if first==0 else sh+(d if i%2==0 else 0)
+                    pr,e=tones(mn[p+20:p+m-20]);t+=inv.get(pr,'?');q+=e;p+=m
+                msg=t[6:-7];v=0
+                if '?' not in t:
+                    for ch in t[-7:]: v=v*32+A.index(ch)
+                if t.startswith(c['sync']) and v==zlib.crc32(msg.encode()): out[msg]=1
+    msg,=out
+    return msg+'|'+','.join('%d/%d'%cb[s] for s in A)
+
+# ---------------------------------------------------------------- note 20
+def note20(ev):
+    P=next(iter(ev.values()));p=P['p'];f={}
+    for l in sorted(set(P['program'])):
+        pts=[(x,y) for q,x,y in P['probes'] if q==l];best=(0,)
+        for (x,y),(u,v) in itertools.combinations(pts,2):
+            if x==u: continue
+            a=(y-v)*pow(x-u,-1,p)%p;b=(y-a*x)%p;c=sum((a*s+b-t)%p==0 for s,t in pts)
+            if c>best[0]: best=(c,a,b)
+        f[l]=best[1:]
+    x=P['terminal']
+    for l in reversed(P['program']): a,b=f[l];x=(x-b)*pow(a,-1,p)%p
+    assert hashlib.sha256(str(x).encode()).hexdigest()==P['answer_sha256']
+    return str(x)
+
+# ---------------------------------------------------------------- run the chain
+prev=tok;t0=time.time()
+for k in range(1,21):
+    note=json.loads(dec(k,prev))
+    ev={e['name']:e.get('json',e.get('text',e.get('base64',e))) for e in note['evidence']}
+    a=globals()[f'note{k}'](ev)
+    for c in ([a] if isinstance(a,str) else a):   # some notes return several conventions
+        try: nxt=dec(k+1,c)                       # wrong answers fail zlib / SHA-256
+        except Exception: continue
+        prev=c;break
+    else: sys.exit(f'note {k}: no valid answer')
+    print(f'[note {k:2}] OK {time.time()-t0:5.1f}s  {prev[:80]}',flush=True)
+print('\nFLAG:',nxt)

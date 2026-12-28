@@ -1,0 +1,298 @@
+# tweaked — Reverse Engineering Writeup
+
+**CTF:** BYPASS CTF  
+**Challenge:** tweaked  
+**Category:** Reverse Engineering  
+**Points:** 200  
+**Author:** devjr  
+**Files given:** `tweaked` (one ELF executable)
+
+## The idea
+
+The challenge description talks about a licensing server and “industry-standard crypto.” I expected some kind of key check, but the main trick turned out to be figuring out **which check the program actually uses**.
+
+There's a convincing-looking verification function in the binary. It even contains enough data to reconstruct a flag-looking string. Unfortunately, that's bait. The real key is checked elsewhere, and the program tries to make debugging that code annoying.
+
+Here's how I worked through it without needing Ghidra, a debugger, or any Python packages.
+
+## 1. Take a look at the binary
+
+I used Linux (WSL works too). Put the supplied `tweaked` file in a folder and run:
+
+```bash
+chmod +x tweaked
+file tweaked
+strings -a tweaked | grep -E 'Incorrect|Correct|Access|flag'
+```
+
+`file` identifies it as a 64-bit Linux ELF, dynamically linked and **not stripped**. That last part is useful: function and data names are still visible.
+
+The interesting strings include:
+
+```text
+Access granted.
+Incorrect.
+Correct! The flag is %s
+```
+
+`Access granted.` sounds promising, but that doesn't mean it's the successful flag path. Time to check where those messages come from.
+
+## 2. Follow the symbols, not the story
+
+List the relevant names:
+
+```bash
+readelf -sW tweaked | grep -E 'main|boot|verify_license|DKEY|DCT|SBOX|K1|K2|TGT|eR| R$'
+```
+
+Some useful results (addresses in hexadecimal):
+
+| Symbol | Address | Meaning |
+| --- | --- | --- |
+| `main` | `0x1240` | Reads input and decides whether to accept it |
+| `verify_license` | `0x14e0` | A tempting alternate verification function |
+| `boot` | `0x1140` | Sets up the real tables at startup |
+| `eTGT` | `0x20e0` | Encoded target bytes |
+| `eR` | `0x2120` | Encoded rotation counts |
+| `eK2` | `0x2160` | Encoded XOR values |
+| `eK1` | `0x21a0` | Encoded addition values |
+| `eSBOX` | `0x21e0` | Encoded 256-byte substitution table |
+
+Disassemble the functions separately:
+
+```bash
+objdump -d -M intel --disassemble=main tweaked
+objdump -d -M intel --disassemble=verify_license tweaked
+objdump -d -M intel --disassemble=boot tweaked
+```
+
+These are standard GNU binutils commands; nothing extra to install on most Linux systems.
+
+## 3. The decoy verifier
+
+`verify_license` is very simple. It wants exactly **44 bytes** and, for every position, checks:
+
+```text
+input[i] XOR DKEY[i] == DCT[i]
+```
+
+That looks reversible, because it is:
+
+```text
+input[i] = DKEY[i] XOR DCT[i]
+```
+
+The result is:
+
+```text
+BYPASS_CTF{d3c0y_v3r1f13r_n0t_th3_r34l_fl4g}
+```
+
+It even looks like a valid flag! But the important question is whether `main` can ever reach this function.
+
+Just before that call, `main` computes something equivalent to:
+
+```c
+x = (unsigned int)(length - 0x61c88647);
+if (((x * x - x) & 1) != 0) {
+    if (verify_license(input, length))
+        puts("Access granted.");
+}
+```
+
+Notice that `x * x - x` equals `x * (x - 1)`. One of two consecutive integers is always even. So the final bit is **always zero**, for every possible input length. That branch is dead.
+
+In other words, the 44-character key can never be accepted through the normal program flow. Testing it confirms this:
+
+```bash
+./tweaked 'BYPASS_CTF{d3c0y_v3r1f13r_n0t_th3_r34l_fl4g}'
+# Incorrect.
+```
+
+That was the first real clue: ignore the friendly `verify_license` name and look at the code that actually runs.
+
+## 4. Find the real check
+
+In the reachable part of `main`, the program requires **50 characters**. It then loops through each input byte and applies four operations:
+
+```text
+1. Look up the character in SBOX.
+2. Add K1[i] (keep only the low 8 bits).
+3. Rotate the result left by R[i] bits.
+4. XOR with K2[i] and compare against TGT[i].
+```
+
+In compact pseudocode:
+
+```python
+for i in range(50):
+    value = (SBOX[input[i]] + K1[i]) & 0xff
+    value = rol8(value, R[i])
+    if (value ^ K2[i]) != TGT[i]:
+        reject()
+accept()
+```
+
+A **substitution box (S-box)** is just a 256-entry lookup table: feed in one byte, get another byte back. `rol8` means an 8-bit left rotation, where bits that leave on the left come back around on the right.
+
+The table is the familiar **AES S-box**, but this is **not AES encryption**. The author borrowed an AES-related component and surrounded it with custom arithmetic. That's why the description warns us not to trust the crypto branding.
+
+This is much easier to reverse than a real encryption algorithm, because every byte is checked independently.
+
+## 5. Why a debugger can mislead us
+
+Before `main` executes, `boot` runs as a startup constructor. You can see its address in the `.init_array` section:
+
+```bash
+readelf -x .init_array tweaked
+```
+
+`boot` calls `ptrace(PTRACE_TRACEME, ...)`. Normally that succeeds, and the program decodes its hidden tables using an XOR mask of **`0x3c`**.
+
+If `ptrace` fails (for example, because the process is already being traced), the routine uses **`0xc3`** instead. That produces incorrect lookup tables, so stepping through the program in a debugger may lead to misleading results.
+
+The tables are stored encoded in `.rodata` as `eSBOX`, `eK1`, `eK2`, `eR`, and `eTGT`. `boot` decodes them into writable runtime arrays named `SBOX`, `K1`, `K2`, `R`, and `TGT`.
+
+One small implementation detail matters for reproducing the solve: **the first byte of each decoded array comes from a value already held in a register**. The loop only loads from the encoded source array on its second iteration onward. So simply XORing *every* stored byte with `0x3c` is not quite correct.
+
+For the normal execution path, these are the five initial register bytes, before XOR:
+
+| Array | First register byte |
+| --- | --- |
+| `SBOX` | `0x5f` |
+| `K1` | `0xb8` |
+| `K2` | `0xf0` |
+| `R` | `0x38` |
+| `TGT` | `0xfb` |
+
+I got those values and the `0x3c` mask from the instructions in `boot`.
+
+## 6. Reverse the validation formula
+
+We know that, for a correct character:
+
+```text
+ROL8((SBOX[character] + K1[i]) & 255, R[i]) XOR K2[i] = TGT[i]
+```
+
+We can undo those operations in the opposite order:
+
+```text
+rotated   = TGT[i] XOR K2[i]
+sbox_byte = (ROR8(rotated, R[i]) - K1[i]) & 255
+character = inverse_SBOX[sbox_byte]
+```
+
+`ROR8` means rotate **right**, the inverse of rotate left. And because the AES S-box contains each byte exactly once, we can build a reverse lookup table for it.
+
+Do that for all 50 positions and we get the complete key.
+
+## 7. Full solver (Python 3, no extra packages)
+
+Save the following as `solve.py` in the **same directory as `tweaked`**. The offsets come from the symbols above. In this particular ELF, `.rodata` has the same file offset and virtual address (`0x2000`), so direct slicing works.
+
+```python
+#!/usr/bin/env python3
+"""Recover the real accepted flag from the supplied 'tweaked' ELF."""
+from pathlib import Path
+
+binary = Path("tweaked").read_bytes()
+
+# In this ELF, .rodata's virtual address and file offset are both 0x2000.
+# So these addresses from `readelf -sW tweaked` also work as file offsets.
+def grab(address, size):
+    data = binary[address:address + size]
+    assert len(data) == size, "Wrong binary or offsets"
+    return data
+
+MASK = 0x3C  # Used by boot() when ptrace(PTRACE_TRACEME) succeeds.
+
+# boot() handles the first item differently: it uses a preloaded register,
+# then reads the encoded bytes starting at index 1.
+def boot_decode(address, size, first_register_value):
+    encrypted = grab(address, size)
+    return bytes([first_register_value ^ MASK] +
+                 [byte ^ MASK for byte in encrypted[1:]])
+
+sbox = boot_decode(0x21E0, 256, 0x5F)
+k1   = boot_decode(0x21A0,  50, 0xB8)
+k2   = boot_decode(0x2160,  50, 0xF0)
+rot  = boot_decode(0x2120,  50, 0x38)
+tgt  = boot_decode(0x20E0,  50, 0xFB)
+
+assert len(set(sbox)) == 256, "S-box must be invertible"
+inverse_sbox = {value: index for index, value in enumerate(sbox)}
+
+def ror8(value, amount):
+    amount &= 7
+    return ((value >> amount) | (value << (8 - amount))) & 0xFF
+
+def rol8(value, amount):
+    amount &= 7
+    return ((value << amount) | (value >> (8 - amount))) & 0xFF
+
+key = bytearray()
+for i in range(50):
+    # Forward: rol8((SBOX[input[i]] + K1[i]) & 255, R[i]) ^ K2[i] == TGT[i]
+    rotated = tgt[i] ^ k2[i]
+    sbox_value = (ror8(rotated, rot[i]) - k1[i]) & 0xFF
+    key.append(inverse_sbox[sbox_value])
+
+# Independently check every byte with the original forward formula.
+assert all(
+    (rol8((sbox[byte] + k1[i]) & 0xFF, rot[i]) ^ k2[i]) == tgt[i]
+    for i, byte in enumerate(key)
+)
+
+# This is a deliberately misleading, 44-byte alternative check.
+decoy = bytes(a ^ b for a, b in zip(grab(0x20A0, 44), grab(0x2060, 44)))
+print("Decoy (not accepted):", decoy.decode())
+print("Real flag:", key.decode())
+```
+
+Run:
+
+```bash
+python3 solve.py
+```
+
+Expected output:
+
+```text
+Decoy (not accepted): BYPASS_CTF{d3c0y_v3r1f13r_n0t_th3_r34l_fl4g}
+Real flag: BYPASS_CTF{tw34k3d_sb0x_n0t_4es_tr4c3_m3_1f_u_c4n}
+```
+
+The solver also re-applies the program's **forward** transformation to all 50 recovered bytes and asserts that every comparison passes. So it's not just printing a prewritten flag.
+
+## 8. Verify it with the original executable
+
+The final check is to give the recovered value to the actual binary:
+
+```bash
+./tweaked 'BYPASS_CTF{tw34k3d_sb0x_n0t_4es_tr4c3_m3_1f_u_c4n}'
+```
+
+Actual output:
+
+```text
+Correct! The flag is BYPASS_CTF{tw34k3d_sb0x_n0t_4es_tr4c3_m3_1f_u_c4n}
+```
+
+That's the real flag, accepted by the unmodified challenge executable.
+
+## Final flag
+
+```text
+BYPASS_CTF{tw34k3d_sb0x_n0t_4es_tr4c3_m3_1f_u_c4n}
+```
+
+## What made this challenge interesting?
+
+There were three layers of misdirection: a believable but unreachable license verifier, an AES S-box to suggest stronger cryptography than the program really used, and a `ptrace` check that can spoil table decoding under a debugger.
+
+The main lesson for me was to **check the control flow before reversing whichever function has the most promising name**. Once I established that the 44-byte branch could never run, the real 50-byte comparison boiled down to inverting a few simple byte operations.
+
+---
+
+**Reproduction note:** This writeup was checked against the supplied executable (SHA-256: `033bc2bbfb6ca372ba044d62d2bb06840328770ce910158f4270db5608216707`). The Python extraction is specific to that file's layout. The solver itself can run on any system with Python 3; executing `tweaked` for the final check requires compatible x86-64 Linux (such as WSL2).

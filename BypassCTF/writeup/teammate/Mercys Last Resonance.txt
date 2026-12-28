@@ -1,0 +1,13 @@
+Challenge: Mercy's Last Resonance (150)
+Author: jasuskixd
+Flag: BYPASS_CTF{7h3_r3pl4y_4w4k35_wh47_7h3_w0rld_f0r907}
+
+1. The WAV has a custom MRCY chunk describing stage 1: demodulate 980 FSK chirp pages,
+   fix up to 4 errors per page over F_257, concatenate, zlib inflate.
+2. Audio after frame 3292800: 240 passes. Undo wiring/lag using the sync words, read
+   bank/receiver, build the 3-tap 10x8 mixing matrices, solve sample by sample.
+   (Erasure marks can have flipped signs.)
+3. Fit each source's phase to P(u)/(1+rho*u/4), find the 4 intersection pairs per bank,
+   pick the route passing both checks, SHA256/HMAC-decrypt the audit.
+4. Weighted constraint audit (minimum 48) by dynamic programming; open polarity ledger.
+5. 56-item subset sum solved with LLL lattice reduction; decrypt the final envelope.

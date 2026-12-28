@@ -1,0 +1,197 @@
+================================================================
+ CHALLENGE: Triple Threat (Gauntlet - 3 Stages)
+ CATEGORY:  Web / Logic
+ FLAG:      BYPASS_CTF{thr33_g4m3s_0n3_cr0wn_15df}
+================================================================
+
+OVERVIEW
+--------
+"Triple Threat" bundles three unrelated mini-games behind one
+scoreboard entry. Clearing all three stages reveals a single
+flag on the main gauntlet page. Each stage drops a "fragment";
+once all three fragments are secured, the flag box appears
+automatically with a "COPY FLAG" button.
+
+    Stage 01 - Buggy Racing   (3D driving game)
+    Stage 02 - Ravi Follows   (stealth / dialogue game)
+    Stage 03 - Rhythm Master  (rhythm / music tiles game)
+
+No stage needs to be solved in order; the flag only requires
+all three to show "CLEARED".
+
+
+================================================================
+ STAGE 01 - BUGGY RACING
+================================================================
+
+STATED OBJECTIVE
+    Cross START, CHECKPOINT and FINISH in order before the
+    clock runs out.
+
+BUG ENCOUNTERED
+    The car stalls completely (0 mph, unresponsive to input)
+    at a tunnel on the track, while the countdown keeps
+    running. A normal, honest playthrough cannot finish.
+
+ROOT CAUSE
+    The game is a React Three Fiber racing demo. Gate
+    detection (crossing Start / Checkpoint / Finish) happens
+    entirely on the CLIENT. The server does not independently
+    verify car position - it just records whatever event the
+    browser tells it to.
+
+    Endpoints observed in DevTools -> Network:
+
+        POST /api/racing/start
+            body:  { "restart": true }
+            resp:  { "sessionId": "...", "revision": N, ... }
+
+        POST /api/racing/input
+            body:  { "sessionId": "...", "revision": N,
+                      "batchId": "<uuid>", "event": "start" }
+            event is one of: "start" | "checkpoint" | "finish"
+
+    Because the server trusts these events unconditionally,
+    a session's progress can be completed without ever
+    controlling the car.
+
+HOW TO REPRODUCE / SOLVE
+    1. Open Stage 01 ("PLAY") so a session is created in the
+       browser (this fires the initial /api/racing/start call
+       and sets up the game's session context).
+
+    2. Open DevTools (F12) -> Console tab. Make sure the
+       console context is set to the game's own frame/tab if
+       it loads in an iframe (top-left dropdown in Console,
+       usually labelled "top" by default).
+
+    3. Paste and run the following script:
+
+        (async () => {
+          const post = async (path, body) => {
+            const res = await fetch('/api/racing/' + path, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body)
+            });
+            const data = await res.json();
+            console.log(path, body.event || '', res.status, JSON.stringify(data));
+            if (!res.ok) throw new Error(data.error || res.status);
+            return data;
+          };
+          const wait = s => new Promise(r => setTimeout(r, s * 1000));
+
+          let { sessionId, revision } = await post('start', { restart: true });
+          for (const [event, delay] of [['start', 2], ['checkpoint', 25], ['finish', 25]]) {
+            await wait(delay);
+            const data = await post('input', {
+              sessionId, revision,
+              batchId: crypto.randomUUID(),
+              event
+            });
+            revision = data.revision ?? revision;
+          }
+          console.log('Done. Reload the page and check Stage 01.');
+        })();
+
+       (The delays between events are a precaution in case the
+       server enforces a minimum lap time; they are not
+       strictly required but make the request pattern look
+       more plausible.)
+
+    4. Wait for all three requests to return 200. The console
+       will log each step; "Done." prints last.
+
+    5. Reload the gauntlet page (Ctrl+Shift+R). Stage 01 now
+       shows "CLEARED" and "fragment secured".
+
+TAKEAWAY
+    Never trust client-reported game state as proof of
+    completion. The server should track authoritative
+    position/time (or validate signed telemetry) rather than
+    accepting bare "I crossed checkpoint X" events.
+
+
+================================================================
+ STAGE 02 - RAVI FOLLOWS
+================================================================
+
+STATED OBJECTIVE
+    Find the real Ravi Kishan and ask him the one right
+    question.
+
+GAMEPLAY / SOLVE
+    1. The level contains a "ghost" version of Ravi Kishan
+       that chases/catches the player. Getting caught resets
+       progress, so avoid it while exploring.
+
+    2. Locate the real Ravi Kishan NPC, distinct from the
+       decoy/ghost.
+
+    3. Interact with him and ask a question related to a
+       real-world current-events topic tied to the character:
+
+            "What do you think about the NEET paper leak?"
+
+       (Any close variant referencing the NEET paper leak is
+       accepted - the check is topic-based, not exact wording.)
+
+    4. Correct topic -> dialogue resolves -> fragment secured,
+       stage shows "CLEARED".
+
+TAKEAWAY
+    This stage is a straightforward content/logic puzzle (find
+    the right NPC, ask the right question) rather than a
+    technical bug - no client/server exploit needed.
+
+
+================================================================
+ STAGE 03 - RHYTHM MASTER
+================================================================
+
+STATED OBJECTIVE
+    Finish the full track. Misses sting but don't end the run.
+
+GAMEPLAY / SOLVE
+    1. The stage is a 4-lane rhythm game using the D, F, J, K
+       keys (standard rhythm-game layout) over a track that is
+       a Rickroll ("Never Gonna Give You Up").
+
+    2. Press the matching key as each note crosses the hit
+       line. Missed notes just play a negative "sting" sound -
+       missing does not fail or end the run.
+
+    3. Simply playing the track to completion (not perfectly)
+       is enough to clear the stage.
+
+    4. On finishing the track, the stage shows "CLEARED" and
+       the fragment is secured.
+
+TAKEAWAY
+    No special trick needed - persistence through the full
+    track length is the only requirement; perfect accuracy is
+    not.
+
+
+================================================================
+ FINAL FLAG
+================================================================
+
+    Once all three stages read "CLEARED" with "fragment
+    secured", the gauntlet page automatically reveals:
+
+        +----------------------------------------------+
+        |  GAUNTLET CLEARED                             |
+        |                                                |
+        |  BYPASS_CTF{thr33_g4m3s_0n3_cr0wn_15df}        |
+        |                                                |
+        |  Submit this on the scoreboard to score the    |
+        |  challenge.                                    |
+        +----------------------------------------------+
+
+    Click "COPY FLAG" and submit it to the scoreboard.
+
+================================================================
+ END OF WRITEUP
+================================================================

@@ -1,0 +1,7 @@
+200
+Author: jasuskixd
+A faded Firefly transmission speaks of a dungeon hidden somewhere beyond the quarantine zone. The signal is gone, the coordinates lost. Recover its location before the trail goes cold.
+
+Flag format: BYPASS_CTF{<32 lowercase hex>}
+
+http://20.207.193.56:8787

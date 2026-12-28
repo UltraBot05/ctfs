@@ -1,0 +1,213 @@
+# The Last Exposure (Steganography, 100 points)
+
+**Files:** `The_Last_Exposure.zip` (contains `footage.avi`) and `Steganography.txt`
+**Brief:** "The camera never blinked. But something between its memories changed. Recover the authentic transmission."
+**Flag format:** `BYPASS_CTF{...}`
+
+(The brief jokes that a first-year student made it. Don't let that relax you: it is full of traps.)
+
+## The idea in one paragraph
+
+The video is a fake CCTV recording. Some frames have been swapped for **replays** of older footage. Each replay is brightened by exactly **+4 levels** in the shape of some text, far too faint to see. The text is a "block" of a tiny hash chain. Many blocks are fake, and only one chain of five starts and ends at the right tags. Its data spells the flag.
+
+## What you need
+
+- Python 3 with `numpy` and `Pillow`
+- `ffmpeg` and `ffprobe` on your PATH
+
+## Step 1: Look at the file
+
+Unzip the archive, then run:
+
+```
+ffprobe footage.avi
+```
+
+You get raw video, 480x270, `pal8`, 960 frames, 24 fps (40 seconds). The palette is a plain grayscale ramp, so every pixel is really just a gray value from 0 to 255. Nothing is compressed, so tiny pixel changes survive. That is a good sign for steganography.
+
+## Step 2: Read the rulebook
+
+Save a couple of frames as pictures:
+
+```python
+# peek.py
+import subprocess
+import numpy as np
+from PIL import Image
+
+raw = subprocess.run(
+    ["ffmpeg", "-v", "error", "-i", "footage.avi", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+    capture_output=True, check=True).stdout
+g = np.frombuffer(raw, np.uint8).reshape(-1, 270, 480, 3)[..., 0]   # R = G = B, keep one
+
+for n in (0, 100, 900):
+    Image.fromarray(g[n]).save(f"frame{n}.png")
+```
+
+- **Frames 0-71** are a title screen, "QZ-07 / DVR RECOVERY". The important lines:
+  - `SAME CAP-ID = SAME EXPOSURE`
+  - `CLOCK IS PLAYBACK TIME`
+  - `START TAG: 9f07be62`
+  - `ARCHIVE BLOCK COUNT: 05`
+  - `TAG = SHA256(PREV||NN||DATA)[0:8]`
+  - `NN = TWO DECIMAL DIGITS / UTF-8`
+  - `EXACT DATA / NO ADDED SPACES`
+- **Frames 900-959** are an end screen, "ARCHIVE AUDIT": `EXPECTED END TAG: 61c61436`, `VERIFY THE COMPLETE CHAIN`.
+- **Frames 72-899** show an empty corridor with a wheelchair and a bar at the bottom: `CAM 07 CAP <id> REC <time>`.
+
+## Step 3: Find the replayed frames
+
+On a normal frame, `CAP id = 1000 + frame number`. The clock just follows playback time.
+
+`SAME CAP-ID = SAME EXPOSURE` is the hint. If frame 149 says `CAP 1118`, it is not new footage. It is frame 118 (1118 - 1000) played again.
+
+So we need to read the CAP number on every frame. No OCR library is needed: we know what the number *should* be on almost every frame, so we can build a picture of each digit from the video itself (the median of all frames that should show it) and match against those. The few replayed frames can't spoil a median.
+
+You might try to spot replays by looking for frames that differ from their neighbours. That misses some (frame 568 looks almost identical to its surroundings), so read the CAP number instead.
+
+There are **20** replayed frames. The script in Step 5 finds them all.
+
+## Step 4: Reveal the hidden text
+
+For a replayed frame `P` showing exposure `E`, subtract the original:
+
+```
+diff = frame[P] - frame[E]
+```
+
+Every pixel is either 0 or exactly **4**. The pixels equal to 4 are the hidden text. Paint them black on white and you can read it. Each one looks like this:
+
+```
+SEQ 03/05
+PREV 84437af6
+NEXT 8238ab5a
+DATA n3v3r_
+```
+
+(Leave the bottom HUD bar out of the subtraction, since the two frames have different clocks there.)
+
+## Step 5: The script for Steps 3 and 4
+
+```python
+# reveal.py  (run in the folder that contains footage.avi)
+import subprocess
+import numpy as np
+from PIL import Image
+
+raw = subprocess.run(
+    ["ffmpeg", "-v", "error", "-i", "footage.avi", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+    capture_output=True, check=True).stdout
+g = np.frombuffer(raw, np.uint8).reshape(-1, 270, 480, 3)[..., 0]
+
+# --- read the CAP number on every corridor frame ---
+frames = np.arange(72, 900)
+expected = frames + 1000
+shown = np.zeros(len(frames), int)
+for k in range(4):                      # 4 digits, each 12 px wide, starting at x=138
+    cells = (g[72:900, 244:268, 138 + 12 * k:150 + 12 * k] > 128).astype(float)
+    digit = (expected // 10 ** (3 - k)) % 10
+    values = np.unique(digit)
+    templates = np.stack([np.median(cells[digit == d], 0) for d in values])
+    best = np.abs(cells[:, None] - templates[None]).sum((2, 3)).argmin(1)
+    shown += values[best] * 10 ** (3 - k)
+
+# --- reveal the +4 text in every replayed frame ---
+for p, cap in zip(frames, shown):
+    if cap == p + 1000:
+        continue
+    e = cap - 1000
+    mask = g[p, :240].astype(int) - g[e, :240] == 4
+    print(f"frame {p} replays exposure {e} (CAP {cap}), {mask.sum()} hidden pixels")
+    Image.fromarray(np.where(mask, 0, 255).astype(np.uint8)).save(f"block_{p}.png")
+```
+
+Open the `block_*.png` files and type out what you see.
+
+## Step 6: Sort the real blocks from the fakes
+
+All 20 blocks claim to belong to a 5-block message. You can't trust them by eye. That is what the tags are for.
+
+The rulebook says `TAG = SHA256(PREV||NN||DATA)[0:8]`. The exact layout that works is the three values joined with a `|` character:
+
+```
+NEXT = first 8 hex chars of SHA256("PREV|NN|DATA")
+```
+
+`NN` is the two-digit SEQ number. A real message must:
+
+1. start with `PREV = 9f07be62`,
+2. go SEQ 01, 02, 03, 04, 05,
+3. have each block's `PREV` equal to the previous block's `NEXT`,
+4. have every `NEXT` match the computed hash,
+5. end with `NEXT = 61c61436`.
+
+```python
+# chain.py
+import hashlib
+
+# (frame, SEQ, PREV, NEXT, DATA) - typed from the block_*.png images
+blocks = [
+    (114, "03", "616aaf03", "f939324b", "n0_s1gn4l_"),
+    (144, "04", "ae1f3985", "3fe8e008", "h3r3"),
+    (149, "03", "84437af6", "8238ab5a", "n3v3r_"),
+    (179, "02", "693a93d0", "90ac1074", "th3_w4rd_"),
+    (193, "03", "90ac1074", "0669f8d2", "w4s_"),
+    (212, "04", "2009f83e", "92f3b4e7", "w3nt_d4rk"),
+    (249, "01", "9f07be62", "693a93d0", "BYPASS_CTF{"),
+    (251, "05", "fbd226d1", "28aba32f", "}"),
+    (375, "03", "84437af6", "04a46b25", "4lw4ys_"),
+    (390, "04", "04a46b25", "b6cf587a", "w4tch1ng"),
+    (414, "05", "d52a77bc", "61c61436", "}"),
+    (444, "02", "693a93d0", "1cc6824c", "th3_r3l4y_"),
+    (511, "04", "8238ab5a", "edf64ad1", "l0st_f0r3v3r"),
+    (546, "03", "84437af6", "ae1f3985", "st1ll_"),
+    (568, "02", "693a93d0", "84437af6", "th3_c4m3r4_"),
+    (610, "03", "1cc6824c", "2009f83e", "n3v3r_"),
+    (622, "02", "177cb821", "e60c0ef2", "br0k3n_"),
+    (699, "04", "0669f8d2", "fbd226d1", "n3v3r_3mpty"),
+    (762, "04", "8238ab5a", "d52a77bc", "bl1nk3d"),
+    (858, "05", "92f3b4e7", "a769b943", "}"),
+]
+
+def walk(prev, seq, path):
+    if seq == 6:
+        if prev == "61c61436":
+            print("frames:", [b[0] for b in path])
+            print("FLAG:", "".join(b[4] for b in path))
+        return
+    for b in blocks:
+        _, nn, p, nxt, data = b
+        tag = hashlib.sha256(f"{p}|{nn}|{data}".encode()).hexdigest()[:8]
+        if int(nn) == seq and p == prev and tag == nxt:
+            walk(nxt, seq + 1, path + [b])
+
+walk("9f07be62", 1, [])
+```
+
+Only one path survives:
+
+| SEQ | Frame | PREV | DATA | NEXT |
+|-----|-------|------|------|------|
+| 01 | 249 | 9f07be62 | `BYPASS_CTF{` | 693a93d0 |
+| 02 | 568 | 693a93d0 | `th3_c4m3r4_` | 84437af6 |
+| 03 | 149 | 84437af6 | `n3v3r_` | 8238ab5a |
+| 04 | 762 | 8238ab5a | `bl1nk3d` | d52a77bc |
+| 05 | 414 | d52a77bc | `}` | 61c61436 (matches the audit) |
+
+## Why the decoys fail
+
+The fake blocks are sneaky: they look right and many of them hash correctly. They still lead nowhere, because their chains never reach the end tag `61c61436`. For example:
+
+- **Frame 375** (`4lw4ys_`) links neatly onto SEQ 02, but leads to `w4tch1ng` and stops. No SEQ 05 follows it.
+- **Frame 858** (`}`) ends on `a769b943`, not `61c61436`. It closes the fake story `th3_r3l4y_ n3v3r_ w3nt_d4rk`.
+- **Frame 251** (`}`) ends on `28aba32f`. It closes another fake: `th3_w4rd_ w4s_ n3v3r_3mpty`.
+
+Lesson: don't pick blocks because the sentence sounds nice. Check the whole chain, including the end.
+
+## Flag
+
+```
+BYPASS_CTF{th3_c4m3r4_n3v3r_bl1nk3d}
+```
+
+*The camera never blinked.*

@@ -1,0 +1,83 @@
+# Left Behind (OSINT, 250 points)
+
+**Flag (accepted):** `BYPASS_CTF{Dighe_08012024}`
+
+## The challenge
+
+We get a photo (`you_cant_find.png`, a green ridge with a city around it) and this riddle:
+
+- You're on the "wrong road". The name on the board is only a doorway.
+- Change the **last letter** of that name.
+- The new name leads to a place that officially got a different name.
+- Flag format: `BYPASS_CTF{oldname_DDMMYYYY}`
+- Hint: remember the state of the organising club.
+
+## Step 1: Check the image (dead end)
+
+It's natural to start with metadata:
+
+```
+exiftool -a -G1 -s you_cant_find.png
+strings -n 8 you_cant_find.png | tail -30
+```
+
+My copy had no GPS, no camera details and nothing appended after the end of the file.
+A basic scan of the pixel bits showed no hidden text, and I saw no readable signboard.
+So don't spend too long here. The riddle does the real work.
+
+## Step 2: Find the organiser
+
+Search: `Bypass CTF Army Institute of Technology`
+
+An Unstop listing for an earlier edition names Army Institute of Technology (AIT), Pune:
+https://unstop.com/competitions/bypass-ctf-solutions-2k25-army-institute-of-technology-ait-pune-1376722/amp
+
+So the state is **Maharashtra**.
+
+## Step 3: Find the "board"
+
+Search: `Army Institute of Technology Pune address`
+
+AIT's address is Alandi Road, **Dighi** Hills, Pune:
+https://bcud.unipune.ac.in/utilities/college_search/CEGP011130_ENG/Pune_University_College
+
+I took "Dighi" as the name on the board. This is an interpretation: I never saw an actual board.
+
+## Step 4: Change the last letter
+
+Dighi -> **Dighe**
+
+Dighe is the name first given to a suburban railway station between Airoli and Thane,
+also in Maharashtra.
+
+## Step 5: Find the renaming
+
+Search: `Dighe station renamed Digha Gaon`
+
+Dighe station was renamed **Digha Gaon**. So the old name is **Dighe**.
+
+## Step 6: Find the date
+
+Open the Central Railway notice (Advance Rates Notification No. 2 of 2024):
+https://cr.indianrailways.gov.in/cris//uploads/files/1707288717084-ARN%202%20of%202024.pdf
+
+It refers to the Maharashtra government's renaming letter dated **08/01/2024**.
+The scan's text is garbled when read by machine, so check the date by eye.
+
+In DDMMYYYY form: `08012024`
+
+## Flag
+
+```
+BYPASS_CTF{Dighe_08012024}
+```
+
+If it's rejected, try:
+
+1. `BYPASS_CTF{Dighe_10012024}` (date of the railway's notice)
+2. `BYPASS_CTF{dighe_08012024}` (lowercase)
+
+## Takeaway
+
+When a picture gives you nothing, look at the story around it: who made the challenge,
+where they are, and what each line of the riddle could point to.

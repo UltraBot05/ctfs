@@ -1,0 +1,819 @@
+# Salt Lake Cipher - Writeup
+
+**Author:** jasuskixd  
+**Points:** 150  
+**Category:** Cryptography / mathematical puzzles  
+**Attachment:** `Salt_Lake_Cipher.json`
+
+## 1. What I noticed first
+
+The story mentions a notebook of mathematical experiments. Opening the JSON file
+showed exactly what that meant: the first experiment is readable, but every later
+page is encrypted. There is also a sealed archive at the end.
+
+The important part is the `register` object. It tells us the encryption algorithm,
+so there is no need to guess the encryption scheme or brute-force SHA-256.
+
+Here is the complete route:
+
+```text
+A01 -> A02 -> ... -> A44 -> archive token
+                             |
+                             v
+                    Unseal FC9 archive
+                             |
+                Recover modulus and polynomials
+                             |
+                             v
+                       Dispatch string
+                             |
+           Folio 1 -> Folio 2 -> ... -> Folio 18
+                             |
+                             v
+                            Flag
+```
+
+The first chain contains 44 mathematical records. The second chain has 18
+folios with two cryptograms each. That is 80 puzzles, not counting the archive's
+own mathematical calibration.
+
+## 2. How to open a notebook page
+
+Each experiment has a mathematical answer, often a list of integers or a
+matrix. The answer itself is the key material for the next page.
+
+The exact format matters. For example, `[1,2,3]` and `[1, 2, 3]` are
+different byte strings and produce different SHA-256 hashes.
+
+For every experiment:
+
+1. Solve the mathematical problem.
+2. Serialize the result with Python's
+   `json.dumps(answer, separators=(',', ':'), ensure_ascii=True)`.
+3. SHA-256 hash the resulting UTF-8 bytes. Use the **32 raw bytes**, not the
+   64-character hexadecimal representation.
+4. Generate the stream by evaluating HMAC-SHA256 with this key on
+   `nonce || counter`, where the counter is a four-byte big-endian integer
+   beginning at zero.
+5. XOR the encrypted page with the stream.
+6. Check that SHA-256 of the decrypted bytes equals the page's stored digest.
+
+That digest is our built-in answer checker. If even one answer or its formatting
+is wrong, the decrypted page will fail the check.
+
+## 3. Solving the first experiment (A01)
+
+The first record, "Common conjugator", gives seven pairs of 3x3 matrices A and B.
+Exactly five obey
+
+```text
+B = S * A * inverse(S) mod 257
+```
+
+It also says S is invertible and the first entry of S is 1.
+
+At first glance this looks nonlinear because of the matrix inverse. Multiply
+both sides on the right by S, and the inverse disappears:
+
+```text
+B*S = S*A
+B*S - S*A = 0 (mod 257)
+```
+
+There are nine unknown entries in S. Each matrix pair gives nine linear
+equations. Add the equation S[0][0] = 1 to fix the scale.
+
+Because two pairs are fake, take each of the 21 possible groups of five pairs,
+solve the resulting linear system modulo 257 using Gaussian elimination,
+then check the solution against all seven pairs. Keep the invertible solution
+that agrees with exactly five.
+
+I obtained:
+
+```text
+S = [   1  241  173
+      170  190   15
+      158  128  150 ]
+```
+
+The canonical answer is the flattened array:
+
+```json
+[1,241,173,170,190,15,158,128,150]
+```
+
+Using its hash as the key decrypts A02. The supplied digest verifies the result.
+
+The complete reproduction script at the end actually solves A01 rather than
+using the answer directly.
+
+## 4. Working through the remaining 43 experiments
+
+Most of these problems are variations of a few techniques. Here are the ones
+worth knowing before starting:
+
+- **Modular Gaussian elimination:** ordinary equation solving, except divide
+  by a nonzero number using its modular inverse (Python: `pow(a, -1, p)`).
+- **Consensus fitting:** when a few observations are false, solve using a
+  small subset, evaluate the candidate on the complete dataset, and keep the
+  candidate with the stated number of correct rows.
+- **Polynomial interpolation:** a degree-d polynomial has d+1 coefficients.
+  Each evaluation gives a linear equation in those coefficients.
+- **Error correction:** Berlekamp-Welch interpolation uses an extra error-locator
+  polynomial E to account for incorrect samples. Fit N(x)=y*E(x), then divide N
+  by E to recover the true polynomial. Alternatively, use consensus fitting.
+- **CRT (Chinese Remainder Theorem):** combine residues modulo coprime moduli
+  into one integer modulo their product.
+- **Coefficient order:** unless stated otherwise, [a,b,c] means a+b*x+c*x^2,
+  not the reverse.
+
+Below is a compact roadmap of the mathematical work. The exact answers, in the
+required canonical order, are in the A table in the runnable script. This
+avoids repeating large matrices twice.
+
+- **A01 - Common conjugator:** Rewrite as BS=SA and solve five-pair subsets as above.
+
+- **A02 - Common relabeling:** Try each possible image of label 0; propagate S(P_i(x))=Q_i(S(x)) through the permutation graph. Reject conflicts and require all three relations.
+
+- **A03 - Composed polynomial:** Correct the evaluations to recover F of degree 15. Write h=x^3+u*x^2+v*x; the x^14 and x^13 coefficients of F determine u and v from its leading coefficient. Expand powers of h and solve for the six g coefficients.
+
+- **A04 - Damaged Hermite tape:** Each valid row contributes equations for P(x) and P'(x). Use subsets of six or more rows, fit 12 coefficients, and find the result matching all but three rows.
+
+- **A05 - Spectral register:** Use Newton's identities to turn the traces (power sums of the eigenvalues) into the characteristic polynomial. Test residues 1..19999 for roots.
+
+- **A06 - Signed residue register:** Find both square roots of each residue modulo its prime. Combine combinations using CRT, then keep the integer satisfying the independent linear checksum.
+
+- **A07 - Cyclic field witness:** Use baby-step giant-step: write x=i*m+j with m near sqrt(p-1); tabulate g^j and search y*(g^-m)^i.
+
+- **A08 - Noncommuting register:** Expand A*X-X*B=C into one linear system in the entries of X and solve modulo p.
+
+- **A09 - Projective iteration:** Fit (a*x+b)/(c*x+d) from projective point constraints, treating 257 as infinity. Pick the transform matching ten probes and apply it repeatedly to each target.
+
+- **A10 - Curve witness:** Enumerate kG for k=0..15999 with the finite-field point addition law and match each target.
+
+- **A11 - Common monic factor:** Use the Euclidean algorithm for polynomials over F257. Divide the final gcd by its leading coefficient.
+
+- **A12 - Common subspace:** Compute orthogonal complements (nullspaces) to the two row spaces, add the complements, then take the orthogonal complement again. RREF the intersection basis.
+
+- **A13 - Unknown rank-one perturbation:** Use det(M+X)=det(M)*(1+trace(M^-1*X)) for rank-one X. The measured determinants give linear equations in the sixteen entries.
+
+- **A14 - Quadratic extension table:** Represent extension elements as pairs; multiply (a,b)*(c,e)=(ac+d*be,ae+bc). Invert by multiplying by the conjugate and dividing by a^2-d*b^2. Interpolate with these operations and discard three bad rows.
+
+- **A15 - Quotient-ring parcel:** Use the polynomial extended Euclidean algorithm to invert A modulo t^17-t-1; multiply by B and reduce the result.
+
+- **A16 - Rational derivative tape:** From y=P/Q get P-yQ=0. From y' get P'-yQ'-y'Q=0. Solve for the normalized coefficient vectors and use consensus to reject four bad rows.
+
+- **A17 - Projective plane calibration:** Cross-multiply homogeneous source/target coordinates to get two independent linear equations per match. Solve subsets, normalize the final entry to one, and check the remaining matches.
+
+- **A18 - Formal inverse:** Construct G one coefficient at a time, forcing F(G) to agree with t modulo increasing powers of t. The coefficient of the new unknown is the nonzero linear coefficient of F.
+
+- **A19 - Specified matrix root:** For each eigenvalue lambda choose its specified modular square root. Interpolate R(lambda)=sqrt(lambda), then evaluate the matrix polynomial R(M).
+
+- **A20 - Anonymous sum multiset:** Reconstruct the sorted integers by backtracking over the multiset of pair sums: every new number must remove its sums with previously chosen numbers. Use the known endpoints and total to prune.
+
+- **A21 - Opposed matrix action:** Compute X=A^-1*U*B^-1, then check B*X*A=V.
+
+- **A22 - Intersecting cyclic witnesses:** For each row compute discrete log modulo its subgroup order (baby-step giant-step or enumeration for small orders). Combine all N mod q using CRT.
+
+- **A23 - Irreducible factor register:** Enumerate the monic quadratics over F31, exclude those with roots, and test polynomial divisibility. Sort the seven factors.
+
+- **A24 - Coupled polynomial observation:** Interpolate A from the exact second column and C=B+k*A from the corrected third column. The revealed B coefficient determines k, then subtract k*A.
+
+- **A25 - Triplet symmetric sampler:** Interpolate the three elementary symmetric functions with degrees at most 3, 6 and 9. At each x the roots of z^3-e1*z^2+e2*z-e3 give the unordered values. Match roots across points by fitting cubics and checking the symmetric identities.
+
+- **A26 - Translated coefficient register:** Try every s in F257 or compare the coefficient just below the leading term in P(t+s); verify the resulting translation and evaluate the requested values.
+
+- **A27 - Divisor residue:** Compute gcd(F,Q-R). The common linear factors give the degree-four monic divisor.
+
+- **A28 - Different matrix observers:** Expand D=CX into exact linear constraints and B=AXA into additional equations with potentially bad entries. Solve consistent subsets and score against the complete B matrix.
+
+- **A29 - Weighted relabeling:** Diagonal entries of B identify the relabeling when distinct; otherwise match invariants and test permutations. Recover row weights from off-diagonal ratios, normalize the first weight, verify conjugation.
+
+- **A30 - Affine sampler relabeling:** Interpolate the cubic F. The labeled coordinate gives b in terms of a; enumerate a, check every F(a*x+b), return the parameters and coefficients.
+
+- **A31 - Projective equation deck:** Treat the rows and right-hand sides as an ordinary modular linear system over F101.
+
+- **A32 - Scratched evaluation strip:** Recover the degree-seven polynomial with error correction or consensus; compare each original row against the polynomial to identify the six altered indices.
+
+- **A33 - Subset moment seal:** Enumerate five-element subsets of the candidate list. Compare power sums k=1..5 and return matching indices.
+
+- **A34 - Circular convolution field:** Build the circulant matrix H[i,j]=h[(i-j) mod n]. Solve H*m=y over the field.
+
+- **A35 - Sparse moment ledger:** The moments satisfy an order-seven linear recurrence whose characteristic roots are the support. Solve the recurrence using the fourteen moments, find its roots in F1009, then solve a Vandermonde system for the weights.
+
+- **A36 - Unknown linear dynamical matrix:** Treat each state transition as linear equations in the rows of M. Solve using independent state vectors and check every transition.
+
+- **A37 - Quadratic polynomial pair:** Compute D=S^2-4*T=(A-B)^2. Recover a polynomial square root from the leading coefficient down. Set A=(S+sqrt(D))/2 and B=(S-sqrt(D))/2; swap them if necessary to match A's constant.
+
+- **A38 - Dilated coefficient register:** Compare nonzero coefficients: Q_i=P_i*s^i. Enumerate s and verify all coefficients, then evaluate P(s*i) for i=1..7.
+
+- **A39 - Interpolation functional:** Interpolate P from x=0..7. Evaluate P and its formal derivative at t; compute the supplied coefficient-weight dot product.
+
+- **A40 - Sylvester matrix ledger:** Expand AX+XB=C into a modular linear system in the 25 entries of X.
+
+- **A41 - Symmetric transport:** Form D=A*A^T and solve D*v for the exported vector. Compute v dot (D*v) modulo p.
+
+- **A42 - Shuffled abscissa check:** Use the two labeled coordinates to solve for a,b. Interpolate F using the second column and evaluate F(a+b*x) for every query.
+
+- **A43 - Pairwise field balance:** Each equation has two unknown coordinates with coefficient one. Solve the combined system over the printed field.
+
+- **A44 - Rank-one residual fingerprint:** Compute R=D-A*B. Since u[0]=1, its first row is v. Divide any nonzero column of R by the corresponding v entry to obtain u.
+
+
+## 5. Unsealing the archive
+
+Once A44 is solved, its next decrypted page is not a JSON record. It contains
+this ASCII token:
+
+```text
+168da72a4b6efa03db08f3aa2f702b6edb52bb6542a130f52df0eb9a2c4a1c61
+```
+
+The `sealed_archive.descriptor` tells us exactly what to do. Unlike the earlier
+pages, its ciphertext is Base64 rather than hexadecimal.
+
+- Base64-decode `sealed_archive.data`.
+- Use SHA-256 of the ASCII token as the HMAC key.
+- Generate the same counter-mode HMAC stream using the archive nonce.
+- XOR the ciphertext, then decompress the result with zlib.
+- Check its length (106681 bytes) and SHA-256 against the descriptor.
+
+The resulting JSON is an FC9 instrument dump. It contains a bench table,
+two polynomial streams, and an archive with 19 further encrypted entries.
+
+## 6. Recovering the dispatch from the FC9 instrument
+
+The modulus was not simply written in the dump. It provides rows of the form
+
+```text
+a, b, c, result = (a*b+c) mod p
+```
+
+Therefore a*b+c-result must be a multiple of p on every genuine row.
+The GCD of *all* the differences is 1 because some records are false.
+Taking pairwise GCDs and finding the most common nontrivial value gives:
+
+```text
+p = 65539
+```
+
+15 of the 18 rows agree.
+
+The calibration tables give x, tag, y, export. Each stream has two affine
+transformations: tag = ax*x+bx, and export = ay*y+by, all modulo p.
+
+Use any pair of distinct calibration points to determine the gain and bias,
+then count how many points agree. Keep the best pair:
+
+| Stream | Tag gain | Tag bias | Export gain | Export bias |
+|---|---:|---:|---:|---:|
+| 1 | 45001 | 41849 | 37961 | 6369 |
+| 2 | 44587 | 60727 | 21037 | 41746 |
+
+Invert both operations using modular arithmetic. The decoded samples are
+evaluation points x and the sum and product of two unknown degree-9
+polynomials P,Q.
+
+The clever part here is to recover their sum and product separately:
+
+```text
+S(x) = P(x)+Q(x)    (degree <= 9)
+T(x) = P(x)*Q(x)    (degree <= 18)
+D(x) = S(x)^2 - 4*T(x) = (P(x)-Q(x))^2
+```
+
+Recover S with robust polynomial fitting over the field; use the genuine rows
+to fit T. There are 44 samples per stream and 37 agree with the recovered sum.
+I use the deterministic Berlekamp-Welch method in the replay script, which
+avoids depending on a lucky random sample.
+
+Find a polynomial square root R of D:
+
+- Find the highest nonzero degree 2k of D.
+- Choose a modular square root of D's leading coefficient as R[k].
+- Work backwards, solving each lower coefficient by dividing by 2*R[k].
+
+Now P=(S+R)/2 and Q=(S-R)/2. Both choices for the sign of R simply swap
+the two polynomials.
+
+There are two streams, so we end up with four polynomials. The packing
+instruction says to concatenate their coefficients as unsigned 16-bit
+big-endian integers. Try all 4! = 24 orders, read the initial two bytes as
+a length, read that many message bytes, and compare the following four
+bytes against CRC32 of the message.
+
+The ordering whose CRC matches gives:
+
+```text
+DISPATCH-7273EA76C863A0149C0EB719A07BD38D95FB37F7FB16FD30
+```
+
+This is the starting key material for the inner archive.
+
+## 7. The inner archive: another 36 puzzles
+
+The `archive.control` object explains the new encryption scheme. For entry i,
+the mask is
+
+```python
+hashlib.shake_256(b'AC' + i.to_bytes(4, 'big') +
+                  previous.encode('utf-8')).digest(len(ciphertext))
+```
+
+XOR with the ciphertext bytes and zlib-decompress.
+
+For i=1, previous is the dispatch string. Each of the first 18 entries
+contains exactly two cryptograms. The next key material is the two canonical
+answers joined with a single LF (newline), **no trailing newline**.
+
+The answers here are strings, not JSON values. Treat commas, pipes, zero
+padding, character order and capitalization as part of the answer.
+
+Here is how to approach each pair. The B table in the reproduction script
+contains every exact pair of strings. A correct pair unlocks the next folio.
+
+### Folio 01
+
+
+- **Composite Register:** Fit each output coordinate of the affine map separately with robust linear equations using [input,1]. Invert the recovered 6x6 matrix, remove terminal zeros, and check the message hash.
+
+- **Sheared Codebook:** Generate canonical Hamming(7,4) words from known nibbles. Match the seven exported columns to the canonical bits and their complements by minimum error. Reassemble the tagged bit planes, undo the permutation and polarity, correct one-bit errors using the syndrome, extract nibble bits, check CRC32.
+
+
+
+### Folio 02
+
+
+- **Residue Chronicle:** Calibrate every prime channel by affine consensus, convert each capture to an integer residue, and CRT-combine subsets until the integer lies within the bound and its 19-byte hash matches. Report disagreeing channel IDs.
+
+- **Two Half-Rounds:** Use known input/output word pairs: F(R)=L XOR output_L and G(output_L)=R XOR output_R. Fill both lookup tables, then undo the rounds in reverse order.
+
+
+
+### Folio 03
+
+
+- **Unwritten Parities:** Express each parity as a GF(2) equation over missing cells after XORing the known bits out. Gaussian elimination gives the missing bits, then verify the CRC.
+
+- **Cipher Cages:** Model one binary decision variable for every cell/digit. Constrain one digit per cell, one occurrence of each digit per row and column, cage weighted sums and givens. Solve the constraint system (e.g. SciPy milp).
+
+
+
+### Folio 04
+
+
+- **Binary Lattice:** Fit each output parity and constant separately over GF(2) using consensus; invert the recovered affine transform and format each integer as five-digit hex.
+
+- **Mixed Radix:** Convert known integers to least-significant-first mixed-radix digits; match each exported column to a canonical column. Undo the permutation and reconstruct by multiplying each digit by the product of preceding bases.
+
+
+
+### Folio 05
+
+
+- **Split Codeword:** Fit the degree-nine polynomial despite five bad rows; find roots by evaluating every possible field element.
+
+- **Adjacent Powers:** Each probe reveals p(p^k(x))=p^(k+1)(x). Build that one-step mapping from the second and third columns, take its inverse and decode the targets.
+
+
+
+### Folio 06
+
+
+- **Broken Telegraph: Lost Codebook:** Enumerate assignments of the four missing Huffman lengths and possible burst starts/lengths in the two windows. Flip the candidate bursts before undoing the four-lane interleave. Recreate the canonical Huffman tree, decode and check exact length/CRC.
+
+- **Root Register:** Find the nine roots of the exact polynomial in the given finite field, then sort numerically.
+
+
+
+### Folio 07
+
+
+- **Orphan Recurrence:** Fit the nine recurrence coefficients from an authentic stream using linear equations and verify across all streams. Run the recurrence backwards using its invertible oldest-state coefficient to recover the first nine target values.
+
+- **Weighted Syntax:** Use CYK-style interval dynamic programming. For each interval and possible nonterminal, store minimum cost and lexicographically smallest tree. Try all splits and binary rules.
+
+
+
+### Folio 08
+
+
+- **Unglossed Register:** Split each three-symbol example into all possible 2-4 letter tokens. Backtrack across examples, enforcing consistent symbol assignments and prefix-free lexemes. Decode the long inscription and check count/CRC.
+
+- **Parity-Coupled Permutation:** Treat every output bit as an affine expression over all 32 input bits. Fit the bit equations with GF(2) consensus, then invert the resulting matrix for every captured word and read little-endian ASCII.
+
+
+
+### Folio 09
+
+
+- **Residue Mirror:** Find the root of each quadratic that also passes the quadratic and cubic tags. Combine the selected residues with CRT.
+
+- **Serial Operators:** Fit each letter's affine map from calibration, then undo the ordered sequence backwards using the modular inverse of each gain.
+
+
+
+### Folio 10
+
+
+- **Sparse Quadratic Instrument:** Construct features [1,x0..x6,x_i*x_j for i<j]. Fit a 29-coefficient linear system on candidate subsets, enforce exactly eight nonzero cross terms, and verify agreement excluding 18 false observations.
+
+- **Fractional Press:** Use exact fractions for cumulative weighted intervals. At each step locate the tag in its current interval, renormalize, and repeat for the specified plaintext length. Check CRC32.
+
+
+
+### Folio 11
+
+
+- **Rotated Bit Bus:** Match each output bit against every input bit and its complement using minimum Hamming error across probes. Undo the bit permutation and mask on target words.
+
+- **Parity Cathedral: Twin Choirs:** Correct the symmetric sums and products by polynomial interpolation, recover the two polynomials from the discriminant as in the FC9 archive, and identify bad x coordinates by comparing unordered pairs.
+
+
+
+### Folio 12
+
+
+- **Prism Matrix:** Recover exported bus order from consistent label comparisons. Fit the affine matrix using robust calibration, undo permutation and affine map, subtract the previous canonical output (or initial feedback) and map field values to symbols.
+
+- **Field of Mirrors:** Find the modulus by consensus among the divisibility tests, recover affine tag calibration, correct/interpolate the pair sum and product, recover the two polynomials from their discriminant, and identify corrupt evaluation points.
+
+
+
+### Folio 13
+
+
+- **Numbered Shares:** For x in 1..100 match the pair of printed position functions, recovering the real x coordinates. Fit the degree-11 polynomial with error correction.
+
+- **Exponent Ledger:** Build a discrete-log table for the calibration base. Invert each recovered exponent modulo 65536, then raise each corresponding target residue to that inverse exponent.
+
+
+
+### Folio 14
+
+
+- **Triangular Function:** Fit a Boolean polynomial for each output bit using the lower input bits and their pairwise products; the XOR with input bit i gives the fitted expression. Invert by recovering bits from low to high.
+
+- **Projective Alphabet:** Use homogeneous fractional-linear equations to fit the projective mapping by consensus, then invert the map on the targets, including the infinity convention.
+
+
+
+### Folio 15
+
+
+- **Frozen Recurrence:** Use equations from the first post-seed positions across traces (seeds are trusted). Fit recurrence coefficients robustly and verify sequences by simulating true values; exactly one recorded post-seed value disagrees per trace. Forecast 32 new values.
+
+- **Composite-Ring Cipher:** Fit rows of the affine map using modular elimination with odd (unit) pivots modulo 65536 and consensus to reject faulty cells. Invert and unpack big-endian words.
+
+
+
+### Folio 16
+
+
+- **Column Cipher:** Try candidate position permutations, learning a consistent bijection between plaintext and exported symbols from training. Undo positions then substitution.
+
+- **Interaction Ghost:** Enumerate all 15 feature pairs. Fit the eight integer coefficients from subsets, enforce bounds and exact integer values and choose the model with 14 bad rows.
+
+
+
+### Folio 17
+
+
+- **Carry Cipher:** Expand the evolving state into a linear function of the unknown parameters using known probe inputs/outputs. Fit a,b,initial S, then recover each target x=(y-b-S)/a and update S.
+
+- **Trellis Echo:** From known bits, enumerate 31 possible parity masks and both polarities per output channel, choose the best match. Run Viterbi over 16 history states with Hamming-distance costs, terminate at state 0, remove four tail bits and verify CRC.
+
+
+
+### Folio 18
+
+
+- **Integer Lifts:** Undo every lift in reverse order by subtracting c*x[j]^2 from x[i], using exact integers.
+
+- **Latent Channel:** Run Viterbi-style dynamic programming: for each observation, choose the minimum-cost path to each state using transition plus emission cost. Break ties by lexicographically smallest full path and choose the required terminal state.
+
+
+
+
+## 8. Getting the flag
+
+Entry 19 is different: decrypting it with the two answers from Folio 18
+returns plain UTF-8 text rather than a new JSON puzzle.
+
+```text
+BYPASS_CTF{7h3_7ru7h_5urv1v35_7h3_f1r3}
+```
+
+## 9. Reproduce the solve on your own machine
+
+You only need Python 3.8+ and the original `Salt_Lake_Cipher.json` file. No
+third-party Python packages are needed for the replay.
+
+1. Put the original JSON in a folder.
+2. Copy the entire Python code block below into `solve.py` in that folder.
+3. Open a terminal in the folder and run:
+
+   ```sh
+   python solve.py Salt_Lake_Cipher.json
+   ```
+
+   On macOS/Linux you may need `python3` instead of `python`.
+
+The code is a **verified checkpoint replay**, not an automatic general-purpose
+solver for all 80 mathematical puzzles. It solves the first experiment and
+reconstructs the dispatch directly from the original observations. For the
+remaining experiments it uses the exact mathematical results already recovered
+during the solve, listed in A and B. It decrypts every original page and
+checks the outer SHA-256 digests, the sealed archive's SHA-256, the dispatch CRC,
+and each successive inner folio's zlib/JSON structure all the way to the flag.
+
+That distinction matters: you can independently solve each mathematical
+problem using sections 3-7, or use the checkpoint script to reproduce the
+entire verified chain quickly. The checkpoint does not simply print a
+hardcoded flag; it obtains it by decrypting the supplied challenge file.
+
+### Full Python replay script
+
+```python
+
+import base64, hashlib, hmac, itertools, json, math, struct, sys, zlib
+from collections import Counter
+from pathlib import Path
+
+def sha(data):
+    return hashlib.sha256(data).digest()
+
+def xor(data, mask):
+    return bytes(a ^ b for a, b in zip(data, mask))
+
+def unlock(data, key, nonce):
+    mask = b''.join(hmac.new(key, nonce + i.to_bytes(4, 'big'),
+                             hashlib.sha256).digest()
+                    for i in range((len(data)+31)//32))
+    return xor(data, mask)
+
+def linear(rows, values, p):
+    # Gaussian elimination modulo a prime; return a unique solution.
+    a = [[v % p for v in r] + [y % p] for r, y in zip(rows, values)]
+    n = len(rows[0])
+    k = 0
+    for j in range(n):
+        pivot = next((i for i in range(k, len(a)) if a[i][j]), None)
+        if pivot is None:
+            continue
+        a[k], a[pivot] = a[pivot], a[k]
+        a[k] = [v * pow(a[k][j], -1, p) % p for v in a[k]]
+        for i in range(len(a)):
+            if i != k:
+                f = a[i][j]
+                a[i] = [(u-f*v) % p for u,v in zip(a[i],a[k])]
+        k += 1
+    if k != n or any(not any(r[:-1]) and r[-1] for r in a):
+        return None
+    return [a[i][-1] for i in range(n)]
+
+def conjugator(record):
+    p = record['observations']['p']
+    pairs = record['observations']['pairs']
+    def equations(A, B):
+        # B*S - S*A = 0, with unknowns S flattened row-major.
+        rows = []
+        for i in range(3):
+            for j in range(3):
+                r = [0]*9
+                for k in range(3):
+                    r[3*k+j] += B[i][k]
+                    r[3*i+k] -= A[k][j]
+                rows.append(r)
+        return rows
+    groups = [equations(A,B) for A,B in pairs]
+    for subset in itertools.combinations(groups, 5):
+        rows = [[1]+[0]*8] + [r for group in subset for r in group]
+        s = linear(rows, [1]+[0]*(len(rows)-1), p)
+        if s is not None and sum(
+                all(sum(a*b for a,b in zip(r,s)) % p == 0 for r in g)
+                for g in groups) == 5:
+            # Invertibility check.
+            a,b,c,d,e,f,g,h,i = s
+            if (a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)) % p:
+                return s
+    raise ValueError('No common conjugator found')
+
+def ev(c, x, p):
+    y = 0
+    for a in reversed(c):
+        y = (y*x+a) % p
+    return y
+
+def robust_poly(rows, degree, p):
+    # Berlekamp-Welch: for e bad values, solve N(x)=y*E(x)
+    # with monic error locator E, deg N <= degree+e.
+    for e in range((len(rows)-degree-1)//2+1):
+        matrix, rhs = [], []
+        for x,y in rows:
+            matrix.append([pow(x,j,p) for j in range(degree+e+1)]
+                          + [-y*pow(x,j,p) for j in range(e)])
+            rhs.append(y*pow(x,e,p))
+        sol = linear(matrix,rhs,p)
+        if sol is None:
+            continue
+        N, E = sol[:degree+e+1], sol[degree+e+1:]+[1]
+        quotient = [0]*(degree+1)
+        for k in range(degree,-1,-1):
+            quotient[k] = N[k+e] % p
+            for j,v in enumerate(E):
+                N[k+j] = (N[k+j]-quotient[k]*v) % p
+        if not any(N) and sum(ev(quotient,x,p)!=y for x,y in rows)<=e:
+            return quotient
+    raise ValueError('Could not correct polynomial')
+
+def affine(points,p):
+    # Try every two calibration points and choose maximum agreement.
+    return max((sum((a*x+b)%p==y for x,y in points),a,b)
+               for (x1,y1),(x2,y2) in itertools.combinations(points,2)
+               if (x2-x1)%p
+               for a in [(y2-y1)*pow(x2-x1,-1,p)%p] if a
+               for b in [(y1-a*x1)%p])[1:]
+
+def dispatch(archive):
+    # Good bench rows have a*b+c-result divisible by the same prime.
+    diffs = [abs(a*b+c-r) for a,b,c,r in archive['bench']]
+    p = Counter(math.gcd(a,b) for a,b in itertools.combinations(diffs,2)
+                if math.gcd(a,b)>1).most_common(1)[0][0]
+    assert p == 65539
+    print('Modulus:', p)
+    polynomials = []
+    for st in archive['streams']:
+        ax,bx = affine([(x,tag) for x,tag,y,v in st['calibration']],p)
+        ay,by = affine([(y,v) for x,tag,y,v in st['calibration']],p)
+        print('Calibration gain/bias:', (ax,bx), (ay,by))
+        rows = [((tag-bx)*pow(ax,-1,p)%p,
+                 (s-by)*pow(ay,-1,p)%p,
+                 (t-by)*pow(ay,-1,p)%p)
+                for tag,s,t in st['samples']]
+        S = robust_poly([(x,s) for x,s,t in rows],9,p)
+        T = robust_poly([(x,t) for x,s,t in rows if ev(S,x,p)==s],18,p)
+        # If S=P+Q and T=P*Q, D=S^2-4T=(P-Q)^2.
+        D = [-4*v for v in T]
+        for i,v in enumerate(S):
+            for j,w in enumerate(S):
+                D[i+j] += v*w
+        D = [v%p for v in D]
+        k = max(i for i,v in enumerate(D) if v)//2
+        R = [0]*10
+        R[k] = next(v for v in range(p) if v*v%p==D[2*k])
+        inv = pow(2*R[k],-1,p)
+        for i in range(k-1,-1,-1):
+            R[i] = (D[k+i]-sum(R[j]*R[k+i-j]
+                    for j in range(i+1,k) if i+1<=k+i-j<k))*inv%p
+        h = pow(2,-1,p)
+        polynomials += [[(s+r)*h%p for s,r in zip(S,R)],
+                        [(s-r)*h%p for s,r in zip(S,R)]]
+    # Four degree-9 polynomials; stream order was lost.
+    for order in itertools.permutations(polynomials):
+        if any(v>65535 for c in order for v in c):
+            continue
+        raw = b''.join(struct.pack('>H',v) for c in order for v in c)
+        n = int.from_bytes(raw[:2],'big')
+        if n>len(raw)-6:
+            continue
+        msg = raw[2:2+n]
+        crc = int.from_bytes(raw[2+n:6+n],'big')
+        if zlib.crc32(msg)==crc:
+            return msg.decode('ascii')
+    raise ValueError('Dispatch CRC did not match')
+
+# CHECKPOINT TABLES ARE INSERTED BELOW
+A = [
+    [1, 241, 173, 170, 190, 15, 158, 128, 150],  # A01
+    [10, 5, 9, 25, 11, 26, 30, 28, 17, 29, 21, 12, 16, 27, 19, 20, 14, 0, 13, 1, 7, 6, 24, 23, 3, 18, 2, 15, 4, 22, 8],  # A02
+    [[0, 32097, 27318, 1], [5215, 49748, 54586, 38208, 33386, 54145]],  # A03
+    [9, 208, 244, 41, 46, 198, 25, 223, 248, 87, 30, 214],  # A04
+    [3675, 4355, 5027, 7808, 9248, 10996, 11214, 12699, 13508, 14292, 16652, 19978],  # A05
+    67087066499699827362863472166,  # A06
+    [953578501, 912970204, 607701850, 923595569],  # A07
+    [19846, 5005, 45231, 7315, 53310, 695, 47495, 20205, 42277, 46355, 43127, 58949, 61213, 8777, 14576, 14674],  # A08
+    [101, 160, 194, 232, 170, 52, 110, 251, 173],  # A09
+    [6408, 9792, 4829, 8266],  # A10
+    [135, 220, 152, 36, 89, 108, 1],  # A11
+    [[1, 0, 0, 0, 0, 11, 21, 229, 93, 39, 119, 256], [0, 1, 0, 0, 0, 130, 206, 98, 66, 189, 190, 106], [0, 0, 1, 0, 0, 228, 230, 160, 250, 233, 39, 123], [0, 0, 0, 1, 0, 201, 184, 140, 113, 44, 0, 77], [0, 0, 0, 0, 1, 193, 51, 19, 110, 207, 176, 130]],  # A12
+    [158, 173, 111, 29, 60, 121, 143, 255, 26, 61, 2, 239, 180, 106, 172, 251],  # A13
+    [[69, 188], [61, 44], [166, 132], [50, 56], [13, 246], [245, 231], [47, 206]],  # A14
+    [171, 197, 35, 59, 178, 0, 222, 212, 132, 72, 65, 141, 54, 122, 190, 75, 242],  # A15
+    [[54, 236, 205, 9, 72], [1, 200, 238, 239]],  # A16
+    [151, 57, 94, 184, 54, 37, 29, 194, 1],  # A17
+    [0, 112, 56, 6, 244, 49, 172, 185, 114, 190, 12, 93, 64, 52, 4, 55, 255, 141, 147],  # A18
+    [65, 256, 169, 31, 94, 113, 240, 40, 256, 90, 149, 95, 152, 225, 38, 16, 237, 83, 238, 83, 93, 223, 33, 101, 186, 33, 168, 204, 61, 28, 225, 4, 76, 219, 6, 141],  # A19
+    [1176, 1784, 1914, 2314, 3284, 4415, 4881, 7112, 8111],  # A20
+    [200, 90, 84, 122, 205, 161, 43, 87, 177, 13, 168, 25, 23, 43, 9, 47, 219, 92, 101, 143, 53, 168, 232, 208, 182, 233, 4, 119, 19, 121, 180, 25, 7, 26, 159, 220],  # A21
+    305117804095817554245,  # A22
+    [[2, 2, 1], [10, 0, 1], [11, 22, 1], [22, 16, 1], [23, 6, 1], [23, 14, 1], [26, 21, 1]],  # A23
+    [40312, [2510, 52269, 1178, 43228, 10954, 19254, 25224, 57401], [17213, 48991, 52108, 24604, 14548, 19157, 54654, 37276]],  # A24
+    [[104, 136, 9, 214], [243, 0, 173, 58], [244, 234, 106, 149]],  # A25
+    [170, 127, 176, 205],  # A26
+    [198, 79, 179, 191, 1],  # A27
+    [[0, 72, 38, 218, 159, 152], [68, 147, 12, 197, 213, 62], [166, 124, 46, 21, 138, 41], [144, 119, 234, 117, 157, 238], [160, 0, 238, 48, 85, 85], [15, 151, 151, 55, 122, 37]],  # A28
+    [[6, 4, 3, 2, 5, 1, 0], [1, 247, 8, 21, 240, 250, 23]],  # A29
+    [113, 179, [171, 200, 35, 190]],  # A30
+    [21, 24, 68, 44, 29, 28, 91, 80, 40],  # A31
+    [[75, 217, 237, 166, 146, 107, 79, 114], [4, 5, 8, 11, 18, 20]],  # A32
+    [1, 5, 6, 7, 11],  # A33
+    [238, 201, 226, 145, 217, 228, 203, 151, 117, 243],  # A34
+    [[417, 94], [585, 701], [636, 480], [658, 365], [729, 328], [879, 463], [926, 481]],  # A35
+    [16, 50, 36, 152, 18, 35, 202, 106, 249, 118, 15, 248, 197, 174, 154, 40, 166, 107, 120, 3, 201, 172, 172, 61, 203],  # A36
+    [[199, 189, 144, 96, 168, 0], [177, 51, 22, 195, 249, 185]],  # A37
+    [137, [238, 242, 228, 97, 89, 243, 188]],  # A38
+    [240, 89, 131],  # A39
+    [[213, 214, 225, 9, 132], [133, 145, 85, 5, 215], [153, 132, 203, 131, 3], [246, 44, 108, 173, 104], [109, 93, 108, 242, 114]],  # A40
+    [[62, 240, 32, 227, 229], 108],  # A41
+    [73, 200, [106, 226, 126, 187, 239, 23, 70, 170, 57, 254, 251, 184, 104]],  # A42
+    [244, 29, 36, 100, 124, 95, 222],  # A43
+    [[1, 144, 4, 22, 155, 41], [64, 1, 85, 62, 198, 23]],  # A44
+]
+B = [
+    ['ZU79ZSJTJGRDVBR2GNWU9MF8AHN7H4JD', 'UAJLW8YKFTDGADM886JK8N4AATQJU3SY8V4YHHJM9VGCMD8YTQU4YWSRR9X37Y3NFVR5AC58N3BYRMV3MX5G8LSAH5FS29SR9RUVLMHTTYFCP5MURXP8GZZW|0,1,2,6,3,4,5|0010110'],  # Folio 01
+    ['434228668349598784573006374883939599167043645|C00,C13,C14,C18,C23', 'SRCRA5CYJVS6DGE5PKSZZASK3GHCFNDH'],  # Folio 02
+    ['0010111010101110100110100111110010101110000111011110110001101100101001100011011011111100110110011100011011011000010111100011010101101011100110000111101001000100111011001', '7862154385764321315864726724381553872164421386571435728626415738'],  # Folio 03
+    ['a6ea2,50c71,00174,198ab,64090,ce1ff,996a3,af927,03d08,0878c,903c1,0407d,f9e48,0e449,c4bad,775e1,84bac,f7b78,62e5a,108a4,50143,b30a0,c9500,b382e,12f71,60e46,56a9c,2989a,706cc,fd9da,adea3,ae8ad,cef79,4eac9,9e062,baa5f,a0757,dd562,c1c27,aed07,2ae9a,67a5d,4052a,03ccf,eaab2,e5325,778b2', '199156199856'],  # Folio 04
+    ['39,43,47,85,103,115,166,179,216', '10,23,15,33,5,9,0,5,15,40,13,26,21,15,17,33,27,27,5,8,8,13,20'],  # Folio 05
+    ['ZQMA3UV4V9ZQZXY2NZENEGNAFG34MK4334RHARBNXW9A8BUT76LQHW5MP7LMHW2QYB2SUXZNTN67DBPZHHD78B|47:4,261:3|5:6,E:4,H:5,M:7', '87809,323173,380583,505548,527597,544815,617452,790409,961079'],  # Folio 06
+    ['196,239,196,83,219,240,210,10,205', '101|A(B(0),D(B(D(2),C(A(1),A(B(0),D(B(D(2),C(A(1),A(D(2),C(A(1),A(B(0),D(C(A(B(0),D(2)),A(1)),C(A(1),A(3)))))))),B(D(B(0),B(0)),C(A(3),A(B(D(2),C(B(0),A(1))),D(2)))))))),B(0)))'],  # Folio 07
+    ['N9QJSYJTE79YURXRV85QSJBZ9C26N9K6JNDPQFMJFTJ2GHWZB7GLKF3F7HEBEQ8HYWWZHBN6PFRUQX52DJVNCDRQE2RAUDRBQTF8HZNU77CM8LGD3HXUUTN3UTSV673VDZJG7TH4KWCX|wxa,prz,nfrh,sp,sw,sbz,bx,drkg,qwve,azc,ccp,tu,zv,dpk,gb,vu,cjw,mybz,uzeq,seqw,zwx,cu,qexj,frhg,nbgx,bbb,rzef,hjcu,xbyc,vrhq,phrr,db', 'NJ2MNF38VQR9TEXFNRRLPRZMT9HF4NF2MECDPGWRWF4FVDYP'],  # Folio 08
+    ['14263334592964408938225452658114', '9497'],  # Folio 09
+    ['17,136,24,80,158,68,254,80,0,33,0,0,0,82,0,0,0,0,219,0,36,28,0,0,233,48,0,0,230', '3U229LDBWLD6ZCZMN4GAGEH4FU45TYJCCE57QQPF5JX2EP2MC696ABLRNDQC9K8Y5J2E5NA2CXDTP6872WCPRR49YYZACMHK'],  # Folio 10
+    ['JMX735EK9LTTG2629BJD2VU4GB3JVLH8', '31736,200,20139,48294,21430,27587,18477,38824|57104,12428,23505,57440,21597,54006,23673,29475|10585,15705,15805,16829,17804,18199,21106,23925,27300'],  # Folio 11
+    ['YDTMKQVPPILZ3THIKBZVCXCCW56EIPOVJKP2OVILDNFBBTBSGRPVKSX5JWZNNFITC6SLC6BQMY5DDZ|K02,K11,K18,K19,K21,K22,K25,K27,K30', '65543,829,54736|1790,52385,47222,13933,51264,54896,32233,15820,8739|9418,9342,50855,20711,10227,4442,30488,26788,55643|14288,29557,31118,33186,43425,54745,55460,59760'],  # Folio 12
+    ['63855,31591,61542,25197,19208,21347,5152,9999,18298,36596,34928,18482', 'GNMWHM6WFAURQ25LJWQCXTSW2T7GYJEE'],  # Folio 13
+    ['TLDXY9R4HNHSYRYQPYZM23C3CBLGFGEW', 'SW3XC9CSSXJXHGS845JKCSR7B7GNRYUX'],  # Folio 14
+    ['19301,38767,47965,64892,7926,60073,10952,32143,26159,23793,49484|65326,4929,48904,36847,15914,2119,46912,32380,63723,57557,52503,58986,51039,43169,37404,65254,4378,35077,61711,43039,38558,39044,42231,65105,65311,36256,57799,59075,21441,64757,25051,27743', '5TW5VSFXGP2QMS83T9XN25HWMDZFEHG9JN3BJXQ7NSYPA2RJ'],  # Folio 15
+    ['ZECH3T9VSEF22GAKPXPVPWPGU6TR8YS4', '1,5|13,-5,0,14,-6,2,-15,9|I05,I08,I09,I11,I13,I18,I22,I25,I29,I30,I35,I39,I41,I43'],  # Folio 16
+    ['EVERTY387KV9MPEG92FDHBHFDWL2WNK2', 'Q57FLBTZSYBTMMGMH2QGH6V8G94HPKJBHW4D6WDHPVT49M2SWZQCDTPDE97GUS6EW6AHNDM2YZ6KZNUE2V5Q5NCTTH|17,29,27|110'],  # Folio 17
+    ['22,-24,29,20,-4,-1,10,-11', '789|GAGDCDEAGCGAEAGDDCGAGCGAEGAGCBDAGCGAGCBFFCDAEAAGCGGAEGAGAEGAGAEEAGAGAEGEAEGAAEDCDAEEGAGAEEAGCBAEGAEEGGCHCDEAGAEHBFGCDFCDCGCDEAGAEGCDAEEGCBFGCDEGEAEGCDCGAGCGAEGCDCGAGAEGAAEGAEAGAGCH'],  # Folio 18
+]
+
+def main():
+    data = json.loads(Path(sys.argv[1] if len(sys.argv)>1 else
+                           'Salt_Lake_Cipher.json').read_text())
+    record = data['first_experiment']
+    first = conjugator(record)
+    assert first==A[0]
+    answers = [first]+A[1:]
+    for i,(ans,page) in enumerate(zip(answers,data['sealed_experiments']),1):
+        assert page['number']==i+1
+        canonical = json.dumps(ans,separators=(',',':'),ensure_ascii=True).encode()
+        plain = unlock(bytes.fromhex(page['ciphertext']),sha(canonical),
+                       bytes.fromhex(page['nonce']))
+        assert sha(plain).hex()==page['digest'], f'Wrong answer A{i:02}'
+        print(f'A{i:02}: verified {record["record"]}')
+        if i<len(answers):
+            record=json.loads(plain)
+            assert record['id']==f'A{i+1:02}'
+    token=plain
+    print('Token:',token.decode('ascii'))
+    sealed=data['sealed_archive']
+    desc=sealed['descriptor']
+    raw=zlib.decompress(unlock(base64.b64decode(sealed['data']),sha(token),
+                               bytes.fromhex(desc['nonce'])))
+    assert len(raw)==desc['bytes'] and sha(raw).hex()==desc['sha256']
+    archive=json.loads(raw)
+    previous=dispatch(archive)
+    print('Dispatch:',previous)
+    entries=archive['archive']['entries']
+    assert len(entries)==len(B)+1
+    for i,ciphertext in enumerate(entries,1):
+        ct=bytes.fromhex(ciphertext)
+        key=hashlib.shake_256(b'AC'+i.to_bytes(4,'big')+
+                             previous.encode('utf-8')).digest(len(ct))
+        raw=zlib.decompress(xor(ct,key))
+        if i==len(entries):
+            flag=raw.decode('utf-8')
+            assert flag.startswith('BYPASS_CTF{') and flag.endswith('}')
+            print('Flag:',flag)
+            return
+        folio=json.loads(raw)
+        assert folio['folio']==i
+        print(f'Folio {i:02}: '+', '.join(r['record'] for r in folio['cryptograms']))
+        previous='\n'.join(B[i-1])
+
+if __name__=='__main__':
+    main()
+
+```
+
+The important terminal output is:
+
+```text
+A44: verified Rank-one residual fingerprint
+Token: 168da72a4b6efa03db08f3aa2f702b6edb52bb6542a130f52df0eb9a2c4a1c61
+Modulus: 65539
+Dispatch: DISPATCH-7273EA76C863A0149C0EB719A07BD38D95FB37F7FB16FD30
+...
+Folio 18: Integer Lifts, Latent Channel
+Flag: BYPASS_CTF{7h3_7ru7h_5urv1v35_7h3_f1r3}
+```
+
+## Final flag
+
+```text
+BYPASS_CTF{7h3_7ru7h_5urv1v35_7h3_f1r3}
+```

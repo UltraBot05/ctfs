@@ -1,0 +1,106 @@
+FLAG: BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}
+
+"""The Broken Compass | Offline reproduction
+Place this file beside The_Broken_Compass.html and run in PowerShell
+    python -I "The Broken Compass.txt"
+Requires Python 3.10+ with only the standard library.
+
+Read the HTML's puzzle data without executing its JavaScript.
+Fit all seven fragments using frame edges, the copper corner and seams.
+Placement triples give clockwise quarter-turns, row and column (zero-based).
+Repair each scar using the journal's one-hole-per-rotation-family rule.
+Use the printed dial check, then follow each leaf's directions in turn.
+The paper stays fixed. Only the set of open cells turns.
+"""
+from pathlib import Path
+import re,sys
+path=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name("The_Broken_Compass.html")
+s=path.read_text(encoding="utf8")
+import json
+d=json.loads(re.search(r'<script[^>]*id="puzzle-data"[^>]*>(.*?)</script>',s,re.S).group(1))
+
+dirs=[(-1,0),(0,1),(1,0),(0,-1)]
+options={}
+for p in d['pieces']:
+    cells=[(a['r'],a['c'],a['s'],a['e'],a.get('mark')) for a in p['cells']]
+    h,w=p['h'],p['w']
+    opts=[]
+    for k in range(4):
+        for y in range(21-h):
+            for x in range(21-w):
+                part={(r+y,c+x):(v,e) for r,c,v,e,m in cells}
+                if any(m and (r+y,c+x)!=(0,0) for r,c,v,e,m in cells): continue
+                if all((edge=='F')== (not (0<=r+dr<20 and 0<=c+dc<20))
+                       for (r,c),(v,edges) in part.items()
+                       for edge,(dr,dc) in zip(edges,dirs)):
+                    opts.append((part,(k,y,x)))
+        cells=[(c,h-1-r,v,e[-1:]+e[:-1],m) for r,c,v,e,m in cells]
+        h,w=w,h
+    options[p['id']]=opts
+
+def fits(board,part):
+    for (r,c),(v,edges) in part.items():
+        if (r,c) in board: return False
+        for j,(dr,dc) in enumerate(dirs):
+            other=board.get((r+dr,c+dc))
+            if other and other[1][(j+2)%4]!=edges[j]: return False
+    return True
+
+def assemble(board,remaining,placements):
+    if not remaining:
+        yield board,placements
+        return
+    name=min(remaining,key=lambda k:len(remaining[k]))
+    for part,loc in remaining[name]:
+        rest={k:[(q,l) for q,l in opts if fits(part,q)] for k,opts in remaining.items() if k!=name}
+        if all(rest.values()):
+            yield from assemble(board|part,rest,placements|{name:loc})
+
+(board,places),=assemble({},options,{})
+print(places)
+def rot(pos,k):
+    r,c=pos
+    for _ in range(k%4): r,c=c,19-r
+    return r,c
+
+holes={p for p,(v,e) in board.items() if v=='O'}
+for pos,(v,e) in board.items():
+    if v=='?' and not any(rot(pos,k) in holes for k in range(4)):
+        holes.add(pos)
+assert len(holes)==100 and len({rot(p,k) for p in holes for k in range(4)})==400
+
+def read(i,path,start,step):
+    grid=d['grids'][i]
+    text=''
+    for k in range(4):
+        open_cells={rot(p,start+step*k) for p in holes}
+        text+=''.join(grid[r][c] for r,c in path if (r,c) in open_cells)
+    return text.split('#')[0].replace('\u00b7',' ')
+
+snake=[(r,19-c if r%2 else c) for r in range(20) for c in range(20)]
+for start,step in [(1,1),(3,-1)]:
+    first=read(0,snake,start,step)
+    if first.startswith('CHECK/EMBER-27/'):
+        print(first)
+        break
+else:
+    raise ValueError('Neither dial matched')
+print('First lift and step in quarter-turns',start,step)
+cols=[(r if c%2 else 19-r,19-c) for c in range(20) for r in range(20)]
+second=read(1,cols,start+2,step)
+assert second.startswith('ACK/QUARRY-41/')
+print(second)
+spiral=[]
+for lo in range(10):
+    hi=19-lo
+    spiral.extend((lo,c) for c in range(lo,hi+1))
+    spiral.extend((r,hi) for r in range(lo+1,hi+1))
+    spiral.extend((hi,c) for c in range(hi-1,lo-1,-1))
+    spiral.extend((r,lo) for r in range(hi-1,lo,-1))
+third=read(2,spiral,start+2-1,-step)
+assert third.startswith('CACHE/9/')
+print(third)
+
+strips=dict(re.findall(r'\b(NORTH|EAST|SOUTH|WEST)=([A-Z0-9_]+)',third))
+assert len(strips)==4
+print('BYPASS_CTF{'+'_'.join(strips[k] for k in ('NORTH','EAST','SOUTH','WEST'))+'}')

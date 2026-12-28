@@ -1,0 +1,76 @@
+Dead Air
+========
+
+Flag
+BYPASS_CTF{B4UD_R4T3_1S_NOT_G1V3N}
+
+Input
+handout (1).zip, member handout/capture.vcd
+
+Method
+The VCD uses 1 ps units. DATA is signal d and NOISE is signal n.
+The DATA edge timestamps have a greatest common divisor of 42,633,015 ps,
+giving a bit period of 42.633015 microseconds, 23,456 baud.
+Sampling the centers of the cells gives idle-high 8N1 UART frames, with
+eight data bits sent least significant bit first.
+
+The 144 decoded bytes form 48 three-byte packets. The first two bytes XOR
+to the third in 34 packets. Their first bytes are exactly the sequence
+numbers 0 through 33, each once. Discard the other packets and sort by
+sequence number. For each encoded value, XOR with (0x37 + sequence) modulo
+256, then swap the high and low nibbles. The result is the flag above.
+
+The nibble swap and XOR progression can be inferred by testing simple
+byte transforms against the expected BYPASS_CTF{ prefix and checking the
+complete result. The script below uses only the Python standard library.
+
+Reproduce
+Place solve_dead_air.py beside handout (1).zip and run
+python solve_dead_air.py
+
+The output was verified locally. No online submission was made.
+
+Solver
+------
+from bisect import bisect_right
+from functools import reduce
+from math import gcd
+from pathlib import Path
+import re
+from zipfile import ZipFile
+
+with ZipFile("handout (1).zip") as archive:
+    capture = archive.read("handout/capture.vcd").decode("ascii")
+
+edges = [(int(t), int(v)) for t, v in
+         re.findall(r'#(\d+)\s+(?:\$dumpvars\s+)?([01])d', capture)]
+bit_period = reduce(gcd, (t for t, _ in edges if t))
+times = [t // bit_period for t, _ in edges]
+levels = [v for _, v in edges]
+
+def level(t):
+    return levels[bisect_right(times, t) - 1]
+
+# Decode 8N1 UART frames, least significant bit first.
+data = []
+end = 0
+for t, value in zip(times[1:], levels[1:]):
+    if t < end or value != 0 or level(t + 9.5) != 1:
+        continue
+    data.append(sum(level(t + 1.5 + i) << i for i in range(8)))
+    end = t + 10
+
+# Each packet contains sequence, encoded byte and their XOR.
+assert len(data) % 3 == 0
+packets = [data[i:i+3] for i in range(0, len(data), 3)]
+payload = {seq: value for seq, value, check in packets if seq ^ value == check}
+assert sorted(payload) == list(range(len(payload)))
+
+def swap_nibbles(x):
+    return ((x << 4) | (x >> 4)) & 255
+
+flag = bytes(swap_nibbles(payload[i] ^ ((0x37 + i) & 255))
+             for i in range(len(payload))).decode("ascii")
+print(flag)
+
+

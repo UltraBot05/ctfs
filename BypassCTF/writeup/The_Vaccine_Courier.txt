@@ -1,0 +1,845 @@
+# The Vaccine Courier — Writeup
+
+- **Event:** BYPASS CTF
+- **Category:** Cryptography
+- **Points:** 100
+- **Author:** jasuskixd
+- **File:** `The_Vaccine_Courier.dat`
+- **Flag:** `BYPASS_CTF{50m3wh3r3_83y0nd_7h3_w4ll}`
+
+---
+
+## The big picture
+
+Don't let "100 points" fool you: this one is long. It has two layers.
+
+1. **Five error-correcting-code puzzles** ("records"). Solving them gives a hex string,
+   the *native token*.
+2. **A notebook of 22 sealed notes.** The token opens note 1. The answer to note 1 opens
+   note 2, and so on. Note 22 *is* the flag.
+
+The nice part: every note stores the SHA-256 of its plaintext, so if the next note opens,
+your answer was right. You never have to guess.
+
+## How to reproduce
+
+You need Python 3.8+ with `numpy` and `sympy`.
+
+**Every `python` block in this file, pasted in order into one `solve.py`, solves the whole
+challenge.** This does the pasting for you (run it next to the writeup and the `.dat`):
+
+```
+python -c "import re;t=open('The_Vaccine_Courier.txt',encoding='utf-8').read();f=chr(96)*3;open('solve.py','w',encoding='utf-8').write('\n'.join(re.findall('(?ms)^'+f+'python.(.*?)^'+f,t)))"
+python solve.py
+```
+
+---
+
+## Step 0 — Open the container
+
+The file starts with the magic `VAC4`, then a little-endian `uint32` length, then that
+many bytes of JSON. The JSON holds `records`, a top-level `rule`, and the `notebook`.
+
+```python
+import json, struct, zlib, hashlib, hmac, base64, itertools, random
+from collections import Counter
+
+raw = open('The_Vaccine_Courier.dat', 'rb').read()
+assert raw[:4] == b'VAC4'
+DOC = json.loads(raw[8:8 + struct.unpack('<I', raw[4:8])[0]])
+RECS, NB = DOC['records'], DOC['notebook']
+```
+
+### Shared math helpers
+
+Most of the challenge is "solve a linear system, but some equations are lies". These few
+functions cover nearly all of it.
+
+- `solve` — Gaussian elimination mod a prime (mod 2 gives GF(2) for free).
+- `ransac` — pick just enough random equations, solve, count how many others agree.
+  Repeat until only the advertised number of equations disagree.
+- `bw` — Berlekamp-Welch: recover a polynomial when up to `e` points are wrong. Find
+  `Q` and a monic degree-`e` polynomial `E` with `Q(x) = y·E(x)`; then `P = Q/E`, and the
+  roots of `E` are the bad points.
+
+```python
+def solve(A, b, p):
+    """One solution of A x = b (mod p), or None if inconsistent. Free variables = 0."""
+    M = [[v % p for v in row] + [y % p] for row, y in zip(A, b)]
+    n, r, piv = len(A[0]), 0, []
+    for c in range(n):
+        k = next((i for i in range(r, len(M)) if M[i][c]), None)
+        if k is None: continue
+        M[r], M[k] = M[k], M[r]
+        iv = pow(M[r][c], -1, p)
+        M[r] = [v * iv % p for v in M[r]]
+        for i in range(len(M)):
+            f = M[i][c]
+            if i != r and f: M[i] = [(a - f * q) % p for a, q in zip(M[i], M[r])]
+        piv.append(c); r += 1
+    if any(row[n] for row in M[r:]): return None
+    x = [0] * n
+    for i, c in enumerate(piv): x[c] = M[i][n]
+    return x
+
+dot = lambda u, v, p: sum(a * b for a, b in zip(u, v)) % p
+
+def ransac(A, b, p, max_bad, seed=1):
+    rng, n = random.Random(seed), len(A[0])
+    while True:
+        s = rng.sample(range(len(A)), n)
+        x = solve([A[i] for i in s], [b[i] for i in s], p)
+        if x is not None and sum(dot(r, x, p) != y % p for r, y in zip(A, b)) <= max_bad:
+            return x
+
+def matinv(M, p):
+    n = len(M)
+    cols = [solve(M, [int(i == j) for i in range(n)], p) for j in range(n)]
+    return [list(r) for r in zip(*cols)]
+
+matvec = lambda M, v, p: [dot(r, v, p) for r in M]
+peval = lambda c, x, p: sum(a * pow(x, i, p) for i, a in enumerate(c)) % p   # constant first
+
+def bw(pts, k, e, p):
+    """pts=[(x,y)], polynomial with k coefficients, at most e wrong. -> (coeffs, bad_xs)"""
+    A = [[pow(x, i, p) for i in range(e + k)] + [-y * pow(x, i, p) for i in range(e)] for x, y in pts]
+    s = solve(A, [y * pow(x, e, p) for x, y in pts], p)
+    Q, E = s[:e + k], s[e + k:] + [1]
+    P = [0] * k
+    for d in range(k - 1, -1, -1):          # divide Q by the monic E
+        P[d] = Q[d + e]
+        for i in range(e + 1): Q[d + i] = (Q[d + i] - P[d] * E[i]) % p
+    assert not any(Q), 'too many errors'
+    return P, [x for x, _ in pts if peval(E, x, p) == 0]
+```
+
+---
+
+## Stage 0 — The five records → native token
+
+The rule says: for the first three records, take the **nearest codeword** for every
+received word, write out its message bits MSB-first and glue them together.
+
+| Record | Code | How to decode |
+|---|---|---|
+| 0 | extended Hamming(8,4) | data at positions 3,5,6,7, parity at 1,2,4, position 8 = overall parity; try all 16 codewords |
+| 1 | affine Boolean (6 → 32 bits) | bit `x` = `parity((msg & 31) & x) ^ msg_bit5`; try all 64 |
+| 2 | binary basis (8 → 24 bits) | XOR of the basis rows for the set message bits; try all 256 |
+| 3 | rate-1/2 convolutional | Viterbi: `z=(state<<1)\|in`, outputs `parity(z&7)`, `parity(z&5)`, next state `z&3`; end in state 0, drop the 2 tail bits |
+| 4 | polynomial over F257 | degree ≤ 9, 22 rows, 4 wrong → Berlekamp-Welch; the 10 coefficients are the bytes |
+
+"Nearest" is just the smallest Hamming distance, and the sets are tiny, so brute force.
+
+```python
+par = lambda v: bin(v).count('1') & 1
+
+def enc0(m):
+    d = [(m >> i) & 1 for i in range(4)]
+    b = {3: d[0], 5: d[1], 6: d[2], 7: d[3]}
+    b[1] = b[3] ^ b[5] ^ b[7]; b[2] = b[3] ^ b[6] ^ b[7]; b[4] = b[5] ^ b[6] ^ b[7]
+    b[8] = sum(b.values()) & 1
+    return sum(v << (pos - 1) for pos, v in b.items())
+
+def enc1(m): return sum((par(m & 31 & x) ^ (m >> 5)) << x for x in range(32))
+
+def enc2(m):
+    w = 0
+    for i, row in enumerate(RECS[2]['basis']):
+        if (m >> i) & 1: w ^= row
+    return w
+
+bits = ''
+for rec, enc, k in ((RECS[0], enc0, 4), (RECS[1], enc1, 6), (RECS[2], enc2, 8)):
+    code = [enc(m) for m in range(2 ** k)]
+    for w in rec['words']:
+        m = min(range(2 ** k), key=lambda m: (bin(w ^ code[m]).count('1'), m))
+        bits += format(m, '0%db' % k)
+first = int(bits, 2).to_bytes(len(bits) // 8, 'big')          # 216 bits = 27 bytes
+
+rx = RECS[3]['bits']
+paths = {0: (0, '')}                                          # state -> (cost, input bits)
+for y1, y2 in zip(rx[::2], rx[1::2]):
+    nxt = {}
+    for st, (cost, path) in paths.items():
+        for inp in (0, 1):
+            z = (st << 1) | inp
+            cand = (cost + (par(z & 7) != y1) + (par(z & 5) != y2), path + str(inp))
+            if z & 3 not in nxt or cand < nxt[z & 3]: nxt[z & 3] = cand
+    paths = nxt
+inbits = paths[0][1][:-2]
+conv = int(inbits, 2).to_bytes(len(inbits) // 8, 'big')       # 12 bytes
+
+prime = bytes(c % 256 for c in bw(RECS[4]['rows'], 10, 4, 257)[0])   # 10 bytes
+
+TOKEN = (first + conv + prime).hex()
+print('TOKEN', TOKEN)
+```
+
+The token is:
+
+```
+d8bfe0cff663d0af055fb88a36b354ba9c312dc13520e652d1a712acb57fe86bd8794e209d0f1d47ea5cb37f4e5263419e
+```
+
+---
+
+## The notebook lock
+
+For note `n` (1 to 22):
+
+- `key = SHA256(previous_answer || salt)` (note 1 uses the token)
+- keystream = `HMAC-SHA256(key, uint16be(n) || uint32be(counter))`, counter = 0, 1, 2…
+- XOR with the base64-decoded body, `zlib.decompress`, check the page's SHA-256.
+
+`previous_answer` must be the exact canonical string — no trailing newline, no extra space.
+
+```python
+SALT = bytes.fromhex(NB['salt'])
+PAGES = {p['number']: p for p in NB['pages']}
+ANS = {0: TOKEN}
+
+def decrypt(n):
+    pg = PAGES[n]
+    key = hashlib.sha256(ANS[n - 1].encode() + SALT).digest()
+    body = base64.b64decode(pg['body'])
+    ks = b''.join(hmac.new(key, n.to_bytes(2, 'big') + c.to_bytes(4, 'big'), hashlib.sha256).digest()
+                  for c in range(len(body) // 32 + 1))
+    pt = zlib.decompress(bytes(a ^ b for a, b in zip(body, ks)))
+    assert hashlib.sha256(pt).hexdigest() == pg['sha256'], 'wrong answer to note %d' % (n - 1)
+    return pt
+
+def note(n):
+    """All evidence files of note n merged into one dict (binary files stay under their names)."""
+    J = {}
+    for ev in json.loads(decrypt(n))['evidence']:
+        if 'json' in ev: J.update(ev['json'])
+        else: J[ev['name']] = base64.b64decode(ev['base64'])
+    print('opened note', n)
+    return J
+```
+
+Each note is JSON with a `description`, some `evidence`, and an exact answer format.
+
+---
+
+## Note 1 — Two polynomials, shuffled pairs
+
+**You get:** 40 x-values over F65537, each with the *unordered* pair `{f(x), g(x)}` of two
+degree-7 polynomials. 4 rows erased, 9 replaced.
+
+**Insight:** you can't tell which value is `f`, but `f+g` and `f·g` don't care about order.
+
+1. `S = f+g` has degree 7: Berlekamp-Welch on the pair sums (this also finds the 9 bad x).
+2. `M = f·g` has degree 14: interpolate from the good rows.
+3. `S² − 4M = (f−g)²`. Take the polynomial square root `R`.
+4. `f, g = (S ± R) / 2`.
+
+```python
+def pmul(a, b, p):
+    r = [0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        for j, y in enumerate(b): r[i + j] = (r[i + j] + x * y) % p
+    return r
+
+def two_polys(rows, deg, nbad, p):
+    from sympy.ntheory import sqrt_mod
+    S, bad = bw([(x, (a + b) % p) for x, (a, b) in rows], deg + 1, nbad, p)
+    good = [(x, a * b % p) for x, (a, b) in rows if x not in bad]
+    M, _ = bw(good, 2 * deg + 1, 0, p)
+    D = [(s - 4 * m) % p for s, m in zip(pmul(S, S, p), M)]        # (f-g)^2
+    R = [0] * (deg + 1)                                            # square root, top down
+    R[deg] = sqrt_mod(D[2 * deg], p)
+    for i in range(deg - 1, -1, -1):
+        rest = sum(R[a] * R[deg + i - a] for a in range(i + 1, deg))
+        R[i] = (D[deg + i] - rest) * pow(2 * R[deg], -1, p) % p
+    h = pow(2, -1, p)
+    f = [(s + r) * h % p for s, r in zip(S, R)]
+    g = [(s - r) * h % p for s, r in zip(S, R)]
+    return sorted([f, g]), sorted(bad)
+
+csv = lambda v: ','.join(map(str, v))
+
+J = note(1)
+rows = [(r['x'], r['unordered_pair']) for r in J['rows'] if r['unordered_pair']]
+(small, large), bad = two_polys(rows, 7, 9, 65537)
+ANS[1] = f'{csv(small)}|{csv(large)}|{csv(bad)}'
+```
+
+## Note 2 — Rebuild a shredded archive
+
+**You get:** 158 anonymous fragments. Each has an 8-byte header in one of two unknown
+layouts (little-endian A or big-endian B), XOR-whitened, run-length coded and XOR-delta coded.
+
+**Insight:** just try both layouts on every fragment and keep what passes CRC32 (93
+candidates). Then walk the chain: block `i` must have `ordinal = i mod 8` and a parent tag
+equal to the low byte of the previous block's CRC (0 for the first). Decoys collide on that
+byte on purpose, so depth-first search and let the terminal CRC + archive SHA-256 decide.
+
+```python
+def decode_frag(d, rev):
+    if rev == 'A':
+        parent, ordn, n, crc = struct.unpack('<BBHI', d[:8])
+    else:
+        crc, ordn, parent, n = struct.unpack('>IBBH', d[:8])
+    if n != len(d) - 8 or n % 2: return None
+    w = bytes(b ^ ((parent ^ ordn * 29) & 255) for b in d[8:])     # un-whiten
+    out, prev = bytearray(), 0
+    for i in range(0, n, 2):
+        count, val = (w[i], w[i + 1]) if rev == 'A' else (w[i + 1], w[i])
+        if not count: return None
+        for _ in range(count):
+            prev ^= val; out.append(prev)                          # un-delta
+    return (ordn, parent, crc, bytes(out)) if zlib.crc32(out) == crc else None
+
+J = note(2)
+cands = [c for name, d in J.items() if name.startswith('fragments/')
+         for rev in 'AB' if (c := decode_frag(d, rev))]
+
+def chain(i, parent, acc):
+    if i == J['blocks']:
+        data = b''.join(c[3] for c in acc)
+        ok = acc[-1][2] == J['terminal_crc32'] and hashlib.sha256(data).hexdigest() == J['archive_sha256']
+        return data if ok else None
+    for c in cands:
+        if c[0] == i % 8 and c[1] == parent and (r := chain(i + 1, c[2] & 255, acc + [c])):
+            return r
+
+ANS[2] = chain(0, 0, []).decode()
+```
+
+## Note 3 — Spread-spectrum radio
+
+**You get:** raw 16-bit samples of a DSSS transmission, 10 candidate 31-chip codes and a
+16-bit sync word. The pilot shows the timing: 3 samples per chip, with one extra sample
+every 19th chip (a drifting clock).
+
+**Insight:** the search space is small, so brute it: every start offset (0–512), code,
+polarity and timing option. Average the samples of each chip, correlate 31 chips with the
+code to get one bit, and keep what starts with the sync word. Then the payload is 72
+Hamming(7,4) words, stored as 7 bit-planes of 72 (correct one bit each). There are decoy
+frames; only the real one ends with a valid CRC32 of its first 32 characters.
+
+```python
+import numpy as np
+
+def ham74(c):
+    c = list(c)
+    s = (c[0]^c[2]^c[4]^c[6]) + 2*(c[1]^c[2]^c[5]^c[6]) + 4*(c[3]^c[4]^c[5]^c[6])
+    if s: c[s - 1] ^= 1
+    return c[2] << 3 | c[4] << 2 | c[5] << 1 | c[6]
+
+def radio():
+    J = note(3)
+    cap = np.frombuffer(J['capture.i16'], dtype='<i2').astype(float)
+    pre = np.concatenate([[0], np.cumsum(cap)])
+    codes = np.array(J['chip_candidates'])
+    sync = np.array([int(b) for b in J['sync']])
+    ncw = J['payload_bytes'] * 2
+    nbits = len(sync) + ncw * 7
+    for base, per in itertools.product(J['base_candidates'], J['extra_period_candidates']):
+        lens = base + (np.arange(1, nbits * 31 + 1) % per == 0)
+        off = np.concatenate([[0], np.cumsum(lens)])
+        for s0 in range(513):
+            if s0 + off[-1] > len(cap): break
+            chips = ((pre[s0 + off[1:]] - pre[s0 + off[:-1]]) / lens).reshape(nbits, 31)
+            corr = chips @ codes.T                                  # nbits x ncodes
+            for ci, pol in itertools.product(range(len(codes)), (1, -1)):
+                bits = (corr[:, ci] * pol > 0).astype(int)
+                if not np.array_equal(bits[:len(sync)], sync): continue
+                pl = bits[len(sync):].tolist()
+                nib = [ham74(pl[i::ncw]) for i in range(ncw)]       # one bit per plane
+                data = bytes(nib[i] << 4 | nib[i + 1] for i in range(0, ncw, 2))
+                if zlib.crc32(data[:32]) == int.from_bytes(data[32:36], 'big'):
+                    return data[:32].decode()
+
+ANS[3] = radio()
+```
+
+## Note 4 — Damaged Huffman telegraph
+
+**You get:** a canonical Huffman code over 32 symbols with 4 code lengths erased (they are
+{4,5,6,7} in some order), a bitstream split into 4 lanes, and two windows that each
+contain one burst of 2–4 flipped bits.
+
+**Insight:** 4! = 24 length assignments × a few dozen burst positions per window is easily
+brute-forceable. For each guess: un-flip, de-interleave (lanes were taken by position mod 4
+and concatenated), Huffman-decode, and check length 86 plus CRC32.
+
+**Answer:** `plaintext|start:len,start:len|char:len,...`
+
+```python
+def huffman():
+    J = note(4)
+    known, L = J['partial_lengths'], J['lanes']
+    missing = [s for s in known if known[s] is None]
+    tx = [int(c) for c in J['transmitted_bits']]
+    n = len(tx); w = n // L
+    bursts = [[(s, k) for k in J['burst_lengths'] for s in range(a, b - k + 1)] for a, b in J['burst_windows']]
+    for perm in itertools.permutations(J['erased_length_multiset']):
+        lengths = {**known, **dict(zip(missing, perm))}
+        table, code, prev = {}, 0, 0
+        for s in sorted(lengths, key=lambda s: (lengths[s], s)):    # canonical codes
+            code <<= lengths[s] - prev; prev = lengths[s]
+            table[(prev, code)] = s; code += 1
+        for b1, b2 in itertools.product(*bursts):
+            bits = tx[:]
+            for s, k in (b1, b2):
+                for i in range(s, s + k): bits[i] ^= 1
+            msg, val, ln = '', 0, 0
+            for i in range(n):
+                val = val << 1 | bits[(i % L) * w + i // L]; ln += 1
+                if (ln, val) in table: msg += table[(ln, val)]; val = ln = 0
+                elif ln > 8: break
+            if ln == 0 and len(msg) == J['plaintext_length'] and zlib.crc32(msg.encode()) == J['crc32']:
+                ml = ','.join(f'{c}:{lengths[c]}' for c in sorted(missing))
+                return f'{msg}|{b1[0]}:{b1[1]},{b2[0]}:{b2[1]}|{ml}'
+
+ANS[4] = huffman()
+```
+
+## Note 5 — Chained affine cipher over GF(31)
+
+**You get:** 36 (input, output) samples of one 6-dimensional affine map `y = Ax + b`
+(9 corrupted), outputs with their channels shuffled, and 12 before/after "label" examples
+of the shuffle (3 damaged).
+
+**Insight:**
+
+1. The shuffle is a majority vote over the label examples.
+2. Fit `A` and `b` one channel at a time with RANSAC; samples that disagree are the damaged IDs.
+3. The message is chained: `canonical = A(plain + previous_canonical) + b`. So
+   `plain = A⁻¹(canonical − b) − previous`.
+
+```python
+J = note(5); p = J['modulus']
+perm = Counter(tuple(l['canonical'].index(v) for v in l['exported'])
+               for l in J['channel_labels'] if sorted(l['canonical']) == sorted(l['exported'])
+               ).most_common(1)[0][0]
+
+def unshuffle(e):
+    c = [0] * 6
+    for i, k in enumerate(perm): c[k] = e[i]
+    return c
+
+X = [s['stimulus'] + [1] for s in J['samples']]
+Y = [unshuffle(s['exported']) for s in J['samples']]
+maps = [ransac(X, [y[j] for y in Y], p, J['sample_faults']) for j in range(6)]
+bad = sorted(s['id'] for s, x, y in zip(J['samples'], X, Y) if [dot(m, x, p) for m in maps] != y)
+Ai = matinv([m[:6] for m in maps], p)
+prev, msg = J['initial_feedback'], ''
+for blk in J['blocks']:
+    c = unshuffle(blk)
+    s = matvec(Ai, [c[i] - maps[i][6] for i in range(6)], p)
+    msg += ''.join(J['alphabet'][(s[i] - prev[i]) % p] for i in range(6))
+    prev = c
+assert zlib.crc32(msg.encode()) == J['crc32']
+ANS[5] = msg + '|' + ','.join(bad)
+```
+
+## Note 6 — Noisy 20-bit affine map over GF(2)
+
+**You get:** ~95 (input, output) traces of `y = Mx + c` on 20-bit words, with up to 9
+flipped values *per output bit*, plus captured outputs.
+
+**Insight:** each output bit is independent: 21 unknowns (20-bit mask + constant). RANSAC
+each bit, invert `M`, and run the capture backwards.
+
+**Answer:** inputs as 5 hex digits each, comma-separated.
+
+```python
+def gf2_fit(traces, w, max_bad):
+    A = [[(i >> k) & 1 for k in range(w)] + [1] for i, _ in traces]
+    sols = [ransac(A, [(o >> j) & 1 for _, o in traces], 2, max_bad) for j in range(w)]
+    const = sum(s[w] << j for j, s in enumerate(sols))
+    Mi = matinv([s[:w] for s in sols], 2)
+    return lambda y: sum(b << i for i, b in enumerate(matvec(Mi, [((y ^ const) >> i) & 1 for i in range(w)], 2)))
+
+J = note(6)
+back = gf2_fit(J['traces'], J['width'], J['max_faults_per_output_bit'])
+ANS[6] = ','.join('%05x' % back(y) for y in J['capture'])
+```
+
+## Note 7 — Note 1 with the settings hidden
+
+**You get:** note 1 again (degree 8), but the prime is secret and each row's x is disguised
+as `tag = gain·x + bias`.
+
+**Insight:** peel it in layers.
+
+1. **Prime:** try every prime in [65000, 66000]; only one fits `(a·b+c) mod p` for all but 5 tests.
+2. **Gain/bias:** draw a line through every pair of calibration points; the line most points agree on wins.
+3. Undo the tag to get x, then reuse `two_polys` from note 1.
+
+**Answer:** `prime,gain,bias|small|large|bad_x`
+
+```python
+from sympy import primerange
+J = note(7)
+p = next(q for q in primerange(65000, 66001)
+         if sum((a * b + c) % q != r % q for a, b, c, r in J['register_tests']) <= J['register_faults'])
+cal = J['tag_calibration']
+lines = []
+for (x1, t1), (x2, t2) in itertools.combinations(cal, 2):
+    if (x1 - x2) % p:
+        g = (t1 - t2) * pow(x1 - x2, -1, p) % p
+        lines.append((g, (t1 - g * x1) % p))
+gain, bias = max(set(lines), key=lambda l: sum((l[0] * x + l[1] - t) % p == 0 for x, t in cal))
+rows = [((r['tag'] - bias) * pow(gain, -1, p) % p, r['pair']) for r in J['rows']]
+(small, large), bad = two_polys(rows, J['degree'], J['corrupted_pairs'], p)
+ANS[7] = f'{p},{gain},{bias}|{csv(small)}|{csv(large)}|{csv(bad)}'
+```
+
+## Note 8 — Phase mesh
+
+**You get:** 55 nodes, all 1485 pairs measured as `phase[b] − phase[a] mod 257`, one anchor
+node known, about 260 measurements tampered with.
+
+**Insight:** there's so much redundancy that majority voting wins. First guess each node
+from the direct edge and every two-hop path through the anchor. Then repeatedly re-vote each
+node using all 54 neighbours until nothing changes.
+
+**Answer:** phases in node order `|` sorted IDs of altered edges.
+
+```python
+J = note(8); p = J['modulus']; anchor, aval = J['anchor']; nodes = J['nodes']
+D = {}
+for r in J['readings']:
+    D[r['a'], r['b']] = r['delta']; D[r['b'], r['a']] = -r['delta'] % p
+vote = lambda c: Counter(c).most_common(1)[0][0]
+x = {anchor: aval}
+for v in nodes:
+    if v != anchor:
+        x[v] = vote([(aval + D[anchor, v]) % p] +
+                    [(aval + D[anchor, u] + D[u, v]) % p for u in nodes if u not in (anchor, v)])
+for _ in range(10):
+    for v in nodes:
+        if v != anchor: x[v] = vote([(x[u] + D[u, v]) % p for u in nodes if u != v])
+bad = sorted(r['id'] for r in J['readings'] if (x[r['b']] - x[r['a']] - r['delta']) % p)
+ANS[8] = csv(x[n] for n in nodes) + '|' + ','.join(bad)
+```
+
+## Note 9 — Unknown dictionary
+
+**You get:** each of 32 symbols maps to a secret 2–4 letter string (prefix-free). 224
+examples of 3 symbols each, written with no separators, plus a long inscription.
+
+**Insight:** it's a constraint puzzle. Backtrack over the examples: try each way of cutting
+an example into three pieces, keep it only if it agrees with what's already assigned. Start
+with the examples that have the fewest possible cuts. Once you have the dictionary, the
+prefix-free property makes decoding unambiguous.
+
+**Answer:** message `|` the lexemes in symbol order.
+
+```python
+J = note(9)
+lo, hi = J['minimum_lexeme_length'], J['maximum_lexeme_length']
+def cuts(s):
+    for a, b in itertools.product(range(lo, hi + 1), repeat=2):
+        if lo <= len(s) - a - b <= hi: yield s[:a], s[a:a + b], s[a + b:]
+ex = sorted(((e['gloss'], list(cuts(e['encoded']))) for e in J['examples']), key=lambda t: len(t[1]))
+word, sym = {}, {}
+def dfs(k):
+    if k == len(ex):
+        return not any(a != b and b.startswith(a) for a in sym for b in sym)
+    gloss, options = ex[k]
+    for parts in options:
+        new, ok = [], True
+        for s, w in zip(gloss, parts):
+            if s in word: ok = word[s] == w
+            elif w in sym: ok = False
+            else: word[s] = w; sym[w] = s; new.append((s, w))
+            if not ok: break
+        if ok and dfs(k + 1): return True
+        for s, w in new: del word[s]; del sym[w]
+    return False
+assert dfs(0)
+msg, i, enc = '', 0, J['encoded']
+while i < len(enc):
+    w = next(enc[i:i + n] for n in range(lo, hi + 1) if enc[i:i + n] in sym)
+    msg += sym[w]; i += len(w)
+assert len(msg) == J['symbol_count'] and zlib.crc32(msg.encode()) == J['crc32']
+ANS[9] = msg + '|' + ','.join(word[s] for s in J['symbols'])
+```
+
+## Note 10 — Mystery calculator
+
+**You get:** postfix expressions using six meaningless operator tags that stand for
+`ADD, SUB, MUL, XOR, ROL, MIX` (8-bit; `MIX = 3a+5b`), 35 calibration results (5 wrong), and
+a 60-expression program.
+
+**Insight:** only 6! = 720 possible assignments. Keep the one matching the most calibrations,
+then run the program; each result is one ASCII character.
+
+**Answer:** message `|` `tag:OP` pairs sorted.
+
+```python
+J = note(10)
+OPS = {'ADD': lambda a, b: a + b, 'SUB': lambda a, b: a - b, 'MUL': lambda a, b: a * b,
+       'XOR': lambda a, b: a ^ b, 'ROL': lambda a, b: a << b % 8 | a >> (8 - b % 8),
+       'MIX': lambda a, b: 3 * a + 5 * b}
+def run(expr, m):
+    st = []
+    for t in expr:
+        if isinstance(t, int): st.append(t)
+        else:
+            b, a = st.pop(), st.pop(); st.append(OPS[m[t]](a, b) & 255)
+    return st[-1]
+m = max((dict(zip(J['operators'], q)) for q in itertools.permutations(OPS)),
+        key=lambda m: sum(run(c['expression'], m) == c['result'] for c in J['calibration']))
+msg = ''.join(chr(run(e, m)) for e in J['program'])
+assert zlib.crc32(msg.encode()) == J['crc32']
+ANS[10] = msg + '|' + ','.join(f'{t}:{m[t]}' for t in sorted(m))
+```
+
+## Note 11 — Faulty affine map over F257
+
+**You get:** 30 probes of a 6-dimensional affine map with 5 single-cell errors, and target blocks.
+
+**Insight:** same trick as note 5: RANSAC each output channel, invert `A`, decrypt, strip the
+zero padding.
+
+```python
+J = note(11); p = J['p']
+X = [i + [1] for i, _ in J['probes']]
+maps = [ransac(X, [o[j] for _, o in J['probes']], p, 5) for j in range(6)]
+Ai = matinv([m[:6] for m in maps], p)
+out = []
+for blk in J['target']:
+    out += matvec(Ai, [blk[i] - maps[i][6] for i in range(6)], p)
+ANS[11] = bytes(out).rstrip(b'\0').decode()
+assert hashlib.sha256(ANS[11].encode()).hexdigest() == J['answer_sha256']
+```
+
+## Note 12 — Tiny discrete logs
+
+**You get:** p = 65537, eight channels, each encrypting a byte `m` as `m^e`. Calibration
+gives `3^e` for each channel.
+
+**Insight:** 65537 − 1 = 2¹⁶, so discrete logs are trivial. Find each odd `e`, invert it
+mod 65536, decrypt `target[j]` with channel `j mod 8`.
+
+```python
+from sympy.ntheory import discrete_log
+J = note(12); p = J['p']
+exps = [discrete_log(p, val, base) for base, val in J['calibration']]
+ANS[12] = bytes(pow(c, pow(exps[j % 8], -1, p - 1), p) for j, c in enumerate(J['target'])).decode()
+```
+
+## Note 13 — CRT with a twist
+
+**You get:** rows `(p, sum, product, a, b, quad_tag, cubic_tag)`.
+
+**Insight:** `v mod p` is a root of `x² − sum·x + product`. The tags `a·v² + b·v` and
+`v³ + 3v + 5` tell you which of the two roots is real. Chinese-remainder all of them into one
+number below 2¹⁰⁵.
+
+**Answer:** the number in decimal.
+
+```python
+from sympy.ntheory import sqrt_mod
+from sympy.ntheory.modular import crt
+J = note(13)
+mods, res = [], []
+for p, s, prod, a, b, qt, ct in J['rows']:
+    r = sqrt_mod((s * s - 4 * prod) % p, p)
+    roots = [(s + d) * pow(2, -1, p) % p for d in (r, -r)]
+    res.append(next(v for v in roots if (v**3 + 3*v + 5 - ct) % p == 0 and (a*v*v + b*v - qt) % p == 0))
+    mods.append(p)
+ANS[13] = str(crt(mods, res)[0])
+```
+
+## Note 14 — Möbius map
+
+**You get:** probes of `y = (ax+b)/(cx+d)` over F257, where the value 257 means infinity;
+9 probes are wrong.
+
+**Insight:** rearrange to `ax + b − dy = cxy`, which is linear. Scale so `c = 1`, RANSAC, then
+invert: `x = (dy − b)/(a − cy)`.
+
+```python
+J = note(14); p = J['p']; INF = p
+A, rhs = [], []
+for x, y in J['probes']:
+    if x == INF:   A.append([1, 0, 0]); rhs.append(y)          # y = a/c
+    elif y == INF: A.append([0, 0, 1]); rhs.append(-x)         # cx + d = 0
+    else:          A.append([x, 1, -y]); rhs.append(x * y)
+a, b, d = ransac(A, rhs, p, 9)
+ANS[14] = bytes((d * y - b) * pow(a - y, -1, p) % p for y in J['target']).decode()
+assert hashlib.sha256(ANS[14].encode()).hexdigest() == J['answer_sha256']
+```
+
+## Note 15 — Roots of a degree-9 polynomial
+
+**You get:** a polynomial over F1000003 that splits into 9 distinct roots.
+
+**Insight:** only a million possible values. Evaluate them all at once with numpy.
+
+**Answer:** roots sorted, comma-separated.
+
+```python
+J = note(15); p = J['p']
+xs = np.arange(p, dtype=np.int64); val = np.zeros(p, dtype=np.int64)
+for c in reversed(J['coefficients']):
+    val = (val * xs + c) % p
+ANS[15] = csv(np.flatnonzero(val == 0).tolist())
+```
+
+## Note 16 — RAID rebuild
+
+**You get:** shards laid out as `stripe:u16 | lane:u8 | 192-byte block | CRC32`. Lanes 0–5
+are data, lane 6 is XOR parity, and one shard per stripe is missing.
+
+**Insight:** classic RAID-5: the missing block is the XOR of all the others. Glue lanes 0–5
+back together, cut to the card's size, verify the SHA-256.
+
+**Answer:** the 48 ASCII bytes at offset 256.
+
+```python
+J = note(16); bb = J['block_bytes']; k = J['data_lanes']
+stripes = {}
+for name, d in J.items():
+    if name.startswith('shards/'):
+        assert zlib.crc32(d[:3 + bb]) == int.from_bytes(d[3 + bb:7 + bb], 'big')
+        stripes.setdefault(int.from_bytes(d[:2], 'big'), {})[d[2]] = d[3:3 + bb]
+data = b''
+for s in sorted(stripes):
+    lanes = stripes[s]
+    for lost in set(range(k + 1)) - set(lanes):
+        x = 0
+        for blk in lanes.values(): x ^= int.from_bytes(blk, 'big')
+        lanes[lost] = x.to_bytes(bb, 'big')
+    data += b''.join(lanes[i] for i in range(k))
+data = data[:J['size']]
+assert hashlib.sha256(data).hexdigest() == J['archive_sha256']
+ANS[16] = data[256:304].decode()
+```
+
+## Note 17 — Sparse faults, 32 bits
+
+**You get:** `y = Mx + k` on 32-bit words with only 17 faults in total.
+
+**Insight:** note 6's solver works unchanged (33 unknowns per bit). The decrypted words are
+little-endian ASCII.
+
+```python
+J = note(17)
+back = gf2_fit(J['probes'], 32, 17)
+ANS[17] = b''.join(back(y).to_bytes(4, 'little') for y in J['target']).decode()
+assert hashlib.sha256(ANS[17].encode()).hexdigest() == J['answer_sha256']
+```
+
+## Note 18 — Scrambled wires
+
+**You get:** a channel that permutes the 8 bits of a byte and XORs a mask, with 11 faults.
+The data underneath is Hamming(7,4) coded.
+
+**Insight:** for each physical bit, find which logical bit (normal or inverted) matches it
+most often in the probes. Undo that, Hamming-correct each byte (positions 1–7 = bits 0–6,
+data at 3,5,6,7), and pack two nibbles per byte.
+
+```python
+J = note(18)
+scores = sorted(((sum(((ph >> i) & 1) == ((lg >> j) & 1) ^ c for lg, ph in J['probes']), i, j, c)
+                 for i in range(8) for j in range(8) for c in (0, 1)), reverse=True)
+wires = {}                                   # physical bit -> (logical bit, inverted)
+for _, i, j, c in scores:
+    if i not in wires and j not in [w[0] for w in wires.values()]: wires[i] = (j, c)
+nib = []
+for ph in J['channel']:
+    lg = sum((((ph >> i) & 1) ^ c) << j for i, (j, c) in wires.items())
+    nib.append(ham74([(lg >> k) & 1 for k in range(7)]))
+ANS[18] = bytes(nib[i] << 4 | nib[i + 1] for i in range(0, len(nib), 2)).decode()
+assert hashlib.sha256(ANS[18].encode()).hexdigest() == J['answer_sha256']
+```
+
+## Note 19 — Photo geometry
+
+**You get:** 25 survey points and where they appear in a photo, related by a projective
+transform (homography) with denominator constant 101; up to 5 are wrong. One extra photo
+point needs to be located on the map.
+
+**Insight:** each correct point gives 2 linear equations in 8 unknowns, so 4 points fix the
+map. Instead of slow fractions, do the exact arithmetic modulo a huge prime. Then brute
+force the integer points in [1,11]².
+
+**Answer:** `x,y`
+
+```python
+from fractions import Fraction
+J = note(19); q = 2**61 - 1
+m = lambda f: Fraction(f).numerator * pow(Fraction(f).denominator, -1, q) % q
+pts = [(x, y, m(u), m(v)) for x, y, u, v in J['control']]
+def proj(h, x, y):
+    den = (h[6] * x + h[7] * y + 101) % q
+    if not den: return None
+    iv = pow(den, -1, q)
+    return ((h[0]*x + h[1]*y + h[2]) * iv % q, (h[3]*x + h[4]*y + h[5]) * iv % q)
+for four in itertools.combinations(pts, 4):
+    A, b = [], []
+    for x, y, u, v in four:
+        A += [[x, y, 1, 0, 0, 0, -u*x, -u*y], [0, 0, 0, x, y, 1, -v*x, -v*y]]
+        b += [101 * u, 101 * v]
+    h = solve(A, b, q)
+    if h and sum(proj(h, x, y) != (u, v) for x, y, u, v in pts) <= 5: break
+photo = tuple(map(m, J['photograph']))
+ANS[19] = next(f'{x},{y}' for x in range(1, 12) for y in range(1, 12) if proj(h, x, y) == photo)
+```
+
+## Note 20 — Run the machine backwards
+
+**You get:** 16 operations `[i, j, c]`, each doing `cell[i] += c * cell[j]²` with exact big
+integers, and the final state. `i` is never equal to `j`.
+
+**Insight:** because an operation never changes the cell it reads, it's perfectly
+reversible: walk the list backwards and subtract.
+
+**Answer:** initial cells, comma-separated.
+
+```python
+J = note(20)
+cell = [int(v) for v in J['terminal']]
+for i, j, c in reversed(J['operations']):
+    cell[i] -= c * cell[j] ** 2
+ANS[20] = csv(cell)
+```
+
+## Note 21 — Erasure-coded stripes
+
+**You get:** 8 stripes, each a degree-5 polynomial over F257 evaluated on 9 lanes, with 2
+lost per stripe. Packets are `[stripe, lane, value]`; a calibration table gives each lane's x.
+
+**Insight:** degree 5 needs only 6 points and you have 7, so just interpolate. The 6
+coefficients (constant first) are 6 ASCII characters.
+
+```python
+J = note(21); p = J['p']; lane_x = dict(J['lane_calibration'])
+st = {}
+for s, lane, v in J['packets']:
+    st.setdefault(s, []).append((lane_x[lane], v))
+ANS[21] = ''.join(bytes(solve([[x**k for k in range(6)] for x, _ in st[s]],
+                              [v for _, v in st[s]], p)).decode() for s in sorted(st))
+assert hashlib.sha256(ANS[21].encode()).hexdigest() == J['answer_sha256']
+```
+
+## Note 22 — The flag
+
+Nothing left to solve. The answer to note 21 unlocks it, and the plaintext is the flag.
+
+```python
+print(decrypt(22).decode())
+```
+
+---
+
+## 🚩 Flag
+
+```
+BYPASS_CTF{50m3wh3r3_83y0nd_7h3_w4ll}
+```
+
+## Takeaways
+
+- **Redundancy defeats noise.** Berlekamp-Welch, RANSAC and majority voting solved most of the notes.
+- **Look for order-independent quantities.** Unordered pairs become easy with sum and product.
+- **Small search spaces should be brute-forced** (720 operator maps, 24 code lengths, a million roots).
+- **Use the built-in oracle.** Each next note confirms your previous answer instantly.

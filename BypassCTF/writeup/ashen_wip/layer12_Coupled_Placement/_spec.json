@@ -1,0 +1,4 @@
+{
+ "record": "Coupled Placement",
+ "specification": "Place eleven fictional instruments bijectively at eleven sites. The placement matrix records fixed instrument-site cost (null means forbidden). Pairwise interactions incur additional cost equal to the symmetric interaction coefficient multiplied by Manhattan distance between assigned sites; count each unordered pair once. Establish the unique optimum.\n\nCanonical answer: eleven zero-based assigned site indices in instrument order, comma-separated, `|` minimum decimal cost."
+}

@@ -1,0 +1,899 @@
+# Seraphite Headcount — Writeup
+
+**Challenge:** Seraphite Headcount  
+**Points:** 100  
+**Author:** jasuskixd  
+**Attachment:** `Seraphite_Headcount.csv`
+
+## 1. Inspecting the CSV
+
+At first, the challenge seemed like a simple logic puzzle. The description mentioned a settlement register with missing names and positions, so I started by opening the CSV in a text editor.
+
+Instead of a normal register, the file had three columns:
+
+```csv
+kind,index,data
+```
+
+There were a few different types of rows:
+
+- `control`: tells us how to generate the initial token.
+- `census`: gives us three logic puzzles.
+- `notebook`: explains how to decrypt the remaining records.
+- `page`: contains the expected SHA-256 hash of a decrypted page.
+- `body`: contains the actual encrypted data in Base64.
+
+The interesting part was the notebook. The three census answers would give us the key to the first page, and solving that page would give us the key to the next one.
+
+There were 21 encrypted pages in total. Fortunately, we didn't have to guess any keys or break SHA-256; the file itself explained how to derive them.
+
+## 2. Solving the initial census
+
+### 2.1 Bunkroom table
+
+The first puzzle was a 5 × 5 Latin square. Every row and column had to contain the digits 1–5 exactly once.
+
+The clues were pair sums in the following format:
+
+```
+[row1, column1, row2, column2, sum]
+```
+
+For example, the clue `[0,0,0,1,6]` tells us that the first two cells must add up to 6.
+
+Since the clues connect the cells, I tried each possible value (1–5) for the top-left cell and propagated the remaining values using subtraction. I then checked every pair sum, row and column.
+
+Only one grid worked:
+
+```
+2 4 1 5 3
+3 5 2 1 4
+1 3 5 4 2
+4 1 3 2 5
+5 2 4 3 1
+```
+
+### 2.2 Procession line
+
+The second puzzle gave us eight residents, numbered 0–7, and relative positions.
+
+For example, `[5,1,1]` means resident 1 stands exactly one position after resident 5.
+
+There are only 8! = 40,320 possible arrangements, so a simple brute force using Python's `itertools.permutations()` works perfectly. For each arrangement, I checked whether every specified position difference matched.
+
+The only valid order was:
+
+```
+5,1,2,3,4,0,6,7
+```
+
+### 2.3 Witness groups
+
+The final census puzzle had thirteen witnesses, each with a binary value (0 or 1). Each group specified exactly how many witnesses in that group had a value of 1.
+
+For example:
+
+```
+[[4,5],2]
+```
+
+means that witnesses 4 and 5 must both have a value of 1.
+
+With thirteen bits, there are only 2^13 = 8,192 possibilities. I tested every possible bit vector against the group counts.
+
+The unique valid answer was:
+
+```
+1,0,1,0,1,1,0,1,0,1,0,1,0
+```
+
+## 3. Generating the first key
+
+According to the control row, we have to place the three answers into a JSON array, in the same order as the census rows, without any extra whitespace. We then take its SHA-256 hash.
+
+Here is a small independent way to verify the initial token:
+
+```python
+import json
+import hashlib
+
+answers = [
+    [[2,4,1,5,3], [3,5,2,1,4], [1,3,5,4,2],
+     [4,1,3,2,5], [5,2,4,3,1]],
+    [5,1,2,3,4,0,6,7],
+    [1,0,1,0,1,1,0,1,0,1,0,1,0]
+]
+
+data = json.dumps(answers, separators=(",", ":"), ensure_ascii=True)
+token = hashlib.sha256(data.encode("ascii")).hexdigest()
+print(token)
+```
+
+Output:
+
+```
+09515f1c3c5aa28218aafb219a984771dfd48db47aefb7c889b13182fbaa50fe
+```
+
+The compact JSON formatting matters here. Even an extra space changes the hash and stops the decryption from working.
+
+## 4. Decrypting the notebook
+
+The `notebook` row provides the salt:
+
+```
+e77860de5111154fa2db7f6cdd0f17b4
+```
+
+It also describes the encryption scheme. For each page:
+
+1. Convert the salt from hexadecimal to raw bytes.
+2. Generate a key by hashing the previous answer (as UTF-8 text) followed by the salt.
+3. Generate 32-byte blocks using HMAC-SHA256. Each block takes the page number as a two-byte big-endian integer and the counter as a four-byte big-endian integer.
+4. Concatenate the blocks and XOR them with the Base64-decoded body.
+5. Decompress the result with zlib.
+6. Compare the plaintext's SHA-256 hash with the page's expected hash.
+
+The essential operations are:
+
+```python
+key = hashlib.sha256(previous_answer.encode("utf-8") + salt).digest()
+block = hmac.digest(key, struct.pack(">HI", page_number, counter), "sha256")
+```
+
+For page 1, the previous answer is the census token. For all subsequent pages, it is the exact canonical answer to the preceding puzzle, not its hash.
+
+This is why each answer must follow the required formatting exactly: case, ordering, punctuation and whitespace all matter.
+
+## 5. Solving the notebook pages
+
+The first decrypted page was not the flag. It was another puzzle, with its own JSON evidence and instructions specifying the exact answer format.
+
+At this point, the challenge was essentially a chain of twenty different programming problems. I wrote a separate Python function for each one rather than trying to solve them manually.
+
+This is how each page was solved. The complete implementation is included in Section 7.
+
+| Page | Puzzle | How I solved it |
+| --- | --- | --- |
+| 1 | Telescope observations | Tried pairs of candidate fiducials to estimate rotation, scale, translation and reflection. Used nearest-neighbour matching to identify the 42 genuine detections. |
+| 2 | Damaged nonogram | Generated possible patterns for every row and column, repeatedly removed incompatible patterns, and checked the quadrant and diagonal counts. |
+| 3 | 8 × 8 cage puzzle | Represented each possible cell digit as a binary variable, constrained the row/column uniqueness and cage sums, and solved using SciPy's integer optimizer. |
+| 4 | Polyform tiling | Generated rotations, reflections and translations of each piece, then found an exact cover of the board that respected the anchors. |
+| 5 | 3D beacon | Recovered coordinate frames with signed axis permutations, scales and majority-voted offsets; used squared-distance equations to locate the real beacon and identify inconsistent records. |
+| 6 | Inventory selection | Split the class-constrained item combinations into two groups and matched their mass and flux totals (meet in the middle). |
+| 7 | Transit network | Brute-forced each gate's period, phase and span, then used dynamic programming to find the cheapest valid route, including waiting times, checkpoints and voucher usage. |
+| 8 | Binary detector image | Turned the parity clues into XOR equations and solved them using Gaussian elimination over GF(2). Verified the recovered image using CRC32. |
+| 9 | Network reconstruction | Recovered the export permutation using majority voting. Fitted binary adjacency vectors to the probe measurements, rejecting solutions inconsistent with too many observations. |
+| 10 | Byte permutation | Represented each output bit as a quadratic Boolean function. Solved random subsets of the noisy samples over GF(2), selected the best-fitting functions and reversed the 256-byte permutation. Checked the plaintext's CRC32. |
+| 11 | Graph partition | Enumerated the possible sets of eleven vertices containing vertex 0, filtered them using the quota constraints and minimized the cut weight. |
+| 12 | Point-cloud alignment | Tried all 48 signed axis permutations and counted recurring translations to find the 21 overlapping points in each scan. |
+| 13 | Stable matching | Enumerated all nine-person matchings, rejected any with a blocking pair and chose the lowest-cost stable matching. |
+| 14 | Inspection route | Used bitmask dynamic programming to find the cheapest path visiting each node exactly once while obeying precedence constraints. |
+| 15 | Channel assignment | Used backtracking with the most constrained vertex first and a lower bound on remaining assignment costs. |
+| 16 | Weighted bit vector | Split the 34 choices into two halves and matched the count, weighted sum and cube-sum constraints using meet in the middle. |
+| 17 | 2D beacon | Used the same coordinate-frame and squared-distance approach as Page 5, this time in two dimensions. |
+| 18 | Hierarchical clustering | Recovered each pairwise distance by majority vote, then merged clusters in increasing order of their ultrametric heights. |
+| 19 | Minimum-cost flow | Set up flow-conservation equations and capacity bounds, then used linear programming to find the minimum-cost integral flow. |
+| 20 | Street offsets | Reconstructed positions from randomly shuffled offset constraints, required exactly six inconsistent observations, and verified the canonical answer's SHA-256. |
+| 21 | Final flag | Decrypted using the canonical answer from Page 20 and verified the final plaintext's SHA-256. |
+
+A few useful checkpoints, if you want to compare your own results:
+
+- Page 5 genuine beacon: `-725,-99,-409`
+- Page 7 optimal toll: 161; arrival tick: 32; voucher edge: `Q066`
+- Page 11 minimum cut weight: 1214
+- Page 13 minimum stable-matching cost: 2087
+- Page 14 minimum route cost: 555
+- Page 15 minimum channel assignment cost: 867
+- Page 17 genuine beacon: `-1208,549`
+- Page 19 minimum flow cost: 154073059
+
+The nice thing about this challenge is that the next page acts as a correctness check. An incorrect answer will almost certainly fail zlib decompression or the SHA-256 comparison. There was no need to submit twenty guesses to the CTF platform.
+
+## 6. Flag
+
+After solving all twenty intermediate puzzles, the final page decrypted to:
+
+```
+BYPASS_CTF{n0_0n3_15_ju57_4_num83r}
+```
+
+The decrypted bytes passed the SHA-256 check in the CSV.
+
+## 7. Reproducing the entire solve
+
+You only need Python 3.10+ and the original CSV. The solver uses the Python standard library plus NumPy and SciPy (use a recent version; SciPy 1.9+ provides the required MILP function). No external data, paid tools, GPU, or internet connection is needed after installing those two packages.
+
+1. Put `Seraphite_Headcount.csv` in a folder.
+2. Copy the Python code below into a file named `solve.py` in that folder.
+3. Open a terminal in that folder and install the dependencies:
+
+   ```bash
+   python -m pip install numpy scipy
+   ```
+
+4. Run:
+
+   ```bash
+   python solve.py Seraphite_Headcount.csv
+   ```
+
+   On systems where the Python command is `python3`, substitute that for `python`. The script also accepts a full path to the CSV.
+
+The script prints each page number as it is solved. It does not contain a hard-coded flag or the census answers: it calculates them from the CSV. Each decryption verifies the page's stored hash. A few algorithms use seeded random sampling to recover answers from noisy data.
+
+Expected final output (intermediate page messages omitted):
+
+```
+Census token: 09515f1c3c5aa28218aafb219a984771dfd48db47aefb7c889b13182fbaa50fe
+Page 1: solved
+...
+Page 20: solved
+Page 21: SHA-256 verified
+BYPASS_CTF{n0_0n3_15_ju57_4_num83r}
+```
+
+### Full solver
+
+The functions `n1()` through `n20()` correspond directly to the puzzles described above. The final loop decrypts each page, solves it, and uses the result as the next key.
+
+```python
+import csv, json, itertools as I, hashlib as H, hmac, struct, zlib, base64, collections, sys
+with open(sys.argv[1] if len(sys.argv) > 1 else 'Seraphite_Headcount.csv', newline='', encoding='utf-8-sig') as f:
+    rows = list(csv.DictReader(f))
+
+def sha(b):
+    return H.sha256(b).hexdigest()
+
+def canon(x):
+    return json.dumps(x, separators=(',', ':'), ensure_ascii=True)
+puzzles = [json.loads(x['data']) for x in rows if x['kind'] == 'census']
+pages = {int(x['index']): json.loads(x['data']) for x in rows if x['kind'] == 'page'}
+bodies = collections.defaultdict(dict)
+for x in rows:
+    if x['kind'] == 'body':
+        n, k = map(int, x['index'].split(':'))
+        bodies[n][k] = x['data']
+salt = bytes.fromhex(next((json.loads(x['data'])['salt'] for x in rows if x['kind'] == 'notebook')))
+
+def decrypt(n, prev):
+    b = base64.b64decode(''.join((v for k, v in sorted(bodies[n].items()))))
+    key = H.sha256(prev.encode() + salt).digest()
+    stream = b''.join((hmac.digest(key, struct.pack('>HI', n, c), 'sha256') for c in range((len(b) + 31) // 32)))
+    p = zlib.decompress(bytes((a ^ b for a, b in zip(b, stream))))
+    assert sha(p) == pages[n]['sha256'], (n, sha(p))
+    return p.decode()
+
+def initial():
+    a, b, c = puzzles
+    sums = a['sums']
+    N = a['size']
+    sols = []
+    for x in range(1, N + 1):
+        grid = {(0, 0): x}
+        for _ in range(N * N):
+            for r, s, t, u, v in sums:
+                if (r, s) in grid:
+                    grid[t, u] = v - grid[r, s]
+                elif (t, u) in grid:
+                    grid[r, s] = v - grid[t, u]
+        g = [[grid[r, s] for s in range(N)] for r in range(N)]
+        if all((set(row) == set(range(1, N + 1)) for row in g + list(zip(*g)))) and all((g[r][s] + g[t][u] == v for r, s, t, u, v in sums)):
+            sols.append(g)
+    assert len(sols) == 1
+    line = [list(p) for p in I.permutations(range(b['residents'])) if all((p.index(y) - p.index(x) == d for x, y, d in b['offsets']))]
+    bits = [list(p) for p in I.product(range(2), repeat=c['witnesses']) if all((sum((p[i] for i in ids)) == ct for ids, ct in c['counts']))]
+    assert len(line) == len(bits) == 1
+    ans = [sols[0], line[0], bits[0]]
+    return sha(canon(ans).encode())
+import numpy as np
+from scipy.spatial import cKDTree
+
+def evidence(p):
+    return {e['name']: e.get('json', e.get('text', e)) for e in p['evidence']}
+current_page = None
+
+def load(n):
+    assert current_page['note'] == n
+    return current_page
+
+def pc(x):
+    return np.array(x)[:, 0] + 1j * np.array(x)[:, 1]
+
+def n1():
+    e = evidence(load(1))
+    stars = e['catalog.json']['stars']
+    p = e['plate.json']
+    ids = [s[0] for s in stars]
+    cat = pc([s[1:] for s in stars])
+    ci = [ids.index(s) for s in p['possible_fiducial_ids']]
+    f = pc(p['fiducials'])
+    obs = pc(p['detected_stars'])
+
+    def xy(z):
+        return np.c_[z.real, z.imag]
+    i, j = np.unravel_index(np.argmax(abs(f[:, None] - f)), (5, 5))
+    for flip in [False, True]:
+        x = cat.conj() if flip else cat
+        xc = x[ci]
+        for a, b in I.permutations(xc, 2):
+            m = (f[j] - f[i]) / (b - a)
+            t = f[i] - m * a
+            if not 0.79 < abs(m) < 2.41:
+                continue
+            d = abs((m * xc + t)[None, :] - f[:, None])
+            ix = d.argmin(axis=1)
+            if max(d.min(axis=1)) > 8 or len(set(ix)) != 5:
+                continue
+            m, t = np.linalg.lstsq(np.c_[xc[ix], np.ones(5)], f, rcond=None)[0]
+            tree = cKDTree(xy(m * x + t))
+            ds, idx = tree.query(xy(obs))
+            good = ds < 6
+            if sum(good) < 42:
+                continue
+            m, t = np.linalg.lstsq(np.c_[np.r_[xc[ix], x[idx[good]]], np.ones(5 + sum(good))], np.r_[f, obs[good]], rcond=None)[0]
+            ds, idx = cKDTree(xy(m * x + t)).query(xy(obs))
+            good = ds <= 4
+            if sum(good) == 42:
+                return ','.join(sorted((ids[k] for k in idx[good]))) + '|' + ','.join(sorted((ids[ci[k]] for k in ix)))
+
+def n2():
+    p = evidence(load(2))['damaged-clues.json']
+    N = p['size']
+
+    def patterns(clue):
+        r = clue['runs']
+        missing = [i for i, v in enumerate(r) if v is None]
+        rem = clue['total'] - sum((v or 0 for v in r))
+
+        def distribute(total, k):
+            if k == 0:
+                if total == 0:
+                    yield ()
+            elif k == 1:
+                yield (total,)
+            else:
+                for i in range(total + 1):
+                    for rest in distribute(total - i, k - 1):
+                        yield ((i,) + rest)
+        for q in distribute(rem - len(missing), len(missing)):
+            rr = r.copy()
+            for i, x in zip(missing, q):
+                rr[i] = x + 1
+            for gaps in distribute(N - sum(rr) - len(rr) + 1, len(rr) + 1):
+                pos = gaps[0]
+                mask = 0
+                for i, v in enumerate(rr):
+                    mask |= (1 << v) - 1 << pos
+                    pos += v + 1 + gaps[i + 1]
+                yield mask
+    domains = [np.array(list(patterns(v)), dtype=np.int32) for v in p['rows'] + p['columns']]
+
+    def solve(ds):
+        while True:
+            on = [int(np.bitwise_and.reduce(d)) if len(d) else None for d in ds]
+            off = [int(np.bitwise_or.reduce(d)) if len(d) else None for d in ds]
+            if None in on:
+                return
+            changed = False
+            for i in range(2 * N):
+                ij = 0 if i >= N else N
+                j = i % N
+                ones = sum((1 << k for k in range(N) if on[ij + k] >> j & 1))
+                zeros = sum((1 << k for k in range(N) if not off[ij + k] >> j & 1))
+                d = ds[i]
+                nd = d[(d & ones == ones) & (d & zeros == 0)]
+                if not len(nd):
+                    return
+                if len(nd) != len(d):
+                    ds[i] = nd
+                    changed = True
+            if not changed:
+                break
+        if max(map(len, ds)) == 1:
+            grid = np.array([[int(ds[i][0]) >> j & 1 for j in range(N)] for i in range(N)])
+            return grid
+        k = min((i for i in range(2 * N) if len(ds[i]) > 1), key=lambda i: len(ds[i]))
+        d = ds[k]
+        candidates = [(abs(2 * np.count_nonzero(d >> j & 1) - len(d)), j) for j in range(N) if (on[k] ^ off[k]) >> j & 1]
+        _, j = min(candidates)
+        for val in [1, 0]:
+            new = ds.copy()
+            new[k] = d[d >> j & 1 == val]
+            res = solve(new)
+            if res is not None:
+                return res
+    grid = solve(domains)
+    assert [int(grid[i:i + 12, j:j + 12].sum()) for i in [0, 12] for j in [0, 12]] == p['quadrants']
+    assert [grid.trace(), np.fliplr(grid).trace()] == p['diagonals']
+    return ''.join(map(str, grid.ravel()))
+
+def n3():
+    from scipy.optimize import milp, LinearConstraint, Bounds
+    from scipy.sparse import lil_matrix
+    p = evidence(load(3))['cages.json']
+    N = p['size']
+    cs = []
+    rhs = []
+
+    def add(ids, bs, v):
+        cs.append((ids, bs))
+        rhs.append(v)
+    for i in range(N * N):
+        add([i * N + j for j in range(N)], [1] * N, 1)
+    for i in range(N):
+        for j in range(N):
+            for l in [[i * N + k for k in range(N)], [k * N + i for k in range(N)]]:
+                add([k * N + j for k in l], [1] * N, 1)
+    for cage in p['cages']:
+        add([k * N + j for k in cage['cells'] for j in range(N)], list(range(1, N + 1)) * len(cage['cells']), cage['sum'])
+    for k, j in p['givens']:
+        add([k * N + j - 1], [1], 1)
+    A = lil_matrix((len(cs), N ** 3))
+    for i, (ids, bs) in enumerate(cs):
+        A[i, ids] = bs
+    out = milp(np.zeros(N ** 3), integrality=np.ones(N ** 3), bounds=Bounds(0, 1), constraints=LinearConstraint(A.tocsr(), rhs, rhs))
+    return ''.join(map(str, np.argmax(out.x.reshape(-1, N), axis=1) + 1))
+
+def exactcover(options):
+    by = collections.defaultdict(set)
+    for i, c in enumerate(options):
+        for k in c:
+            by[k].add(i)
+
+    def solve(by):
+        if not by:
+            return []
+        k = min(by, key=lambda k: len(by[k]))
+        for ix in list(by[k]):
+            used = set(options[ix])
+            removed = set.union(*(by[v] for v in used))
+            new = {v: s - removed for v, s in by.items() if v not in used}
+            res = solve(new)
+            if res is not None:
+                return [ix] + res
+    return solve(by)
+
+def n4():
+    p = evidence(load(4))['foundry.json']
+    W, H = (p['width'], p['height'])
+    board = set(I.product(range(W), range(H))) - set(map(tuple, p['holes']))
+    anchors = {k: tuple(v) for k, v in p['anchors'].items()}
+    options = []
+    desc = []
+    for id, cells in p['pieces'].items():
+        transforms = set()
+        for swap, fx, fy in I.product([0, 1], [-1, 1], [-1, 1]):
+            sh = [(fx * c[swap], fy * c[1 - swap]) for c in cells]
+            x0 = min((x for x, y in sh))
+            y0 = min((y for x, y in sh))
+            transforms.add(tuple(sorted(((x - x0, y - y0) for x, y in sh))))
+        for sh in transforms:
+            for ax, ay in sh:
+                dx = anchors[id][0] - ax
+                dy = anchors[id][1] - ay
+                placed = {(x + dx, y + dy) for x, y in sh}
+                if placed <= board and (not placed.intersection(set(anchors.values()) - {anchors[id]})):
+                    options.append([id] + list(placed))
+                    desc.append((id, placed))
+    sol = exactcover(options)
+    return '|'.join((k + ':' + ','.join((f'{x}.{y}' for x, y in sorted(c, key=lambda xy: xy[::-1]))) for k, c in sorted((desc[i] for i in sol))))
+
+def n5():
+    e = evidence(load(5))
+    p = e['relative-control.json']
+    r = e['beacon-ranges.json']
+    ties = p['ties']
+    tr = {'F0': (np.eye(3, dtype=int), np.zeros(3, dtype=int))}
+    for f in p['frames'][1:]:
+        group = [t for t in ties if t['a'] in tr and t['b'] == f]
+        parent = group[0]['a']
+        group = [t for t in group if t['a'] == parent]
+        a = np.array([tr[parent][0] @ np.array(t['a_local']) + tr[parent][1] for t in group])
+        b = np.array([t['b_local'] for t in group])
+        best = 0
+        for perm, sig, s in I.product(I.permutations(range(3)), I.product([-1, 1], repeat=3), p['scales']):
+            M = np.eye(3, dtype=int)[list(perm)] * np.array(sig)[:, None] * s
+            offs = a - b @ M.T
+            off, count = collections.Counter(map(tuple, offs)).most_common(1)[0]
+            if count > best:
+                best = count
+                tr[f] = (M, np.array(off))
+
+    def glob(f, x):
+        M, t = tr[f]
+        return M @ np.array(x) + t
+    bad = [t['id'] for t in ties if not np.array_equal(glob(t['a'], t['a_local']), glob(t['b'], t['b_local']))]
+    stations = r['stations']
+    X = np.array([glob(t['frame'], t['local']) for t in stations])
+    R = np.array([t['squared_range'] for t in stations])
+    vals = (X * X).sum(axis=1) - R
+    hits = {}
+    for ids in I.combinations(range(len(X)), 4):
+        i, *j = ids
+        M = 2 * (X[j] - X[i])
+        v = vals[j] - vals[i]
+        try:
+            z = np.linalg.solve(M, v)
+        except np.linalg.LinAlgError:
+            continue
+        if max(abs(z - np.round(z))) > 1e-05:
+            continue
+        z = tuple(map(int, np.round(z)))
+        if z in hits:
+            continue
+        hits[z] = np.where(((X - z) ** 2).sum(axis=1) == R)[0]
+    top = sorted(hits.items(), key=lambda it: -len(it[1]))[:2]
+    true, tt = top[0]
+    false, ff = top[1]
+    corrupt = [stations[i]['id'] for i in range(len(X)) if i not in set(tt) | set(ff)]
+    return ','.join(map(str, true)) + '|' + ','.join(sorted(bad)) + '|' + ','.join(sorted((stations[i]['id'] for i in range(len(X)) if i not in tt)))
+
+def n6():
+    p = evidence(load(6))['inventory.json']
+    groups = []
+    for i, c in enumerate(p['class_counts']):
+        groups.append([(sum((s['mass'] for s in sub)), sum((s['flux'] for s in sub)), tuple((s['id'] for s in sub))) for sub in I.combinations([x for x in p['items'] if x['class'] == i], c)])
+
+    def join(gs):
+        for parts in I.product(*gs):
+            yield (sum((t[0] for t in parts)), sum((t[1] for t in parts)), sum((t[2] for t in parts), ()))
+    left = {(m, f): ids for m, f, ids in join(groups[:2])}
+    for m, f, ids in join(groups[2:]):
+        k = (p['total_mass'] - m, p['total_flux'] - f)
+        if k in left:
+            return ','.join(sorted(ids + left[k]))
+
+def n7():
+    e = evidence(load(7))
+    p = e['gate-experiments.json']
+    net = e['network.json']
+    sched = {}
+    for g in p['gates']:
+        sols = [(period, a, s) for period in range(p['period_range'][0], p['period_range'][1] + 1) for a in range(period) for s in range(1, period) if sum((((t - a) % period < s) != v for t, v in g['observations'])) == g['faults']]
+        assert len(sols) == 1
+        sched[g['gate']] = sols[0]
+    ds = {n: {} for n in net['nodes']}
+    start = net['nodes'][0]
+    end = net['nodes'][-1]
+    cp1, cp2 = net['checkpoints']
+    ds[start][0, 0, 0, -1, 0, False] = (0, (start,), '')
+    edges = collections.defaultdict(list)
+    for edge in net['edges']:
+        _, a, b, *_ = edge
+        if any((a < c < b for c in [cp1, cp2])):
+            continue
+        edges[a].append(edge)
+    for node in net['nodes'][:-1]:
+        for (t, en, ri, last, mask, used), (cost, path, vid) in ds[node].items():
+            for id, _, b, toll, dur, energy, risk, color, gate in edges[node]:
+                if en + energy > net['energy'] or ri + risk > net['risk']:
+                    continue
+                period, a, s = sched[gate]
+                wait = 0 if (t - a) % period < s else period - (t - a) % period
+                nt = t + wait + dur
+                if nt > net['deadline']:
+                    continue
+                delta = toll + (net['change_fee'] if last != -1 and last != color else 0)
+                for v in [False, True] if node >= cp1 and (not used) and (color == net['permit_color']) else [False]:
+                    k = (nt, en + energy, ri + risk, color, mask | 1 << color, used or v)
+                    val = (cost + delta - (min(toll, net['permit_discount']) if v else 0), path + (b,), id if v else vid)
+                    if k not in ds[b] or val < ds[b][k]:
+                        ds[b][k] = val
+        ds[node].clear()
+    cost, t, path, vid = min(((cost, k[0], path, vid) for k, (cost, path, vid) in ds[end].items() if k[-2:] == (15, True)))
+    return ';'.join((k + ':' + ','.join(map(str, v)) for k, v in sorted(sched.items()))) + '|' + '>'.join(path) + f'|{vid}|{cost}|{t}'
+
+def gf2(eq, n):
+    piv = {}
+    for mask, bit in eq:
+        while mask:
+            i = mask.bit_length() - 1
+            if i in piv:
+                m, b = piv[i]
+                mask ^= m
+                bit ^= b
+            else:
+                piv[i] = (mask, bit)
+                break
+        else:
+            assert bit == 0
+    assert len(piv) == n, (len(piv), n)
+    ans = 0
+    for i in sorted(piv):
+        m, b = piv[i]
+        if (m & ans).bit_count() % 2 != b:
+            ans |= 1 << i
+    return [ans >> i & 1 for i in range(n)]
+
+def n8():
+    p = evidence(load(8))['parity-card.json']
+    eq = [(1 << int(i), v) for i, v in p['known'].items()]
+    eq += [(sum((1 << i for i in t['cells'])), t['parity']) for t in p['parities']]
+    a = ''.join(map(str, gf2(eq, p['width'] ** 2)))
+    assert zlib.crc32(a.encode()) == p['checksum']
+    return a
+
+def n9():
+    p = evidence(load(9))['network.json']
+    N = len(p['nodes'])
+    perm = [collections.Counter((a.index(b[i]) for a, b in p['label_calibration'] if b[i] in a)).most_common(1)[0][0] for i in range(N)]
+    A = np.array([x['probe'] for x in p['probe_tests']])
+    Y = np.array([x['measured'] for x in p['probe_tests']])
+    mat = np.empty((N, N), dtype=int)
+    rng = np.random.default_rng(1)
+    for i, j in enumerate(perm):
+        for attempt in range(10000):
+            take = np.arange(len(A)) if attempt == 0 else rng.choice(len(A), 34, replace=False)
+            x = np.clip(np.round(np.linalg.lstsq(A[take], Y[take, i], rcond=None)[0]), 0, 1).astype(int)
+            x[j] = 0
+            if np.count_nonzero(A @ x != Y[:, i]) <= p['max_corrupt_per_channel']:
+                break
+        else:
+            raise Exception(i)
+        mat[j] = x
+    assert np.array_equal(mat, mat.T)
+    return ','.join((f"{p['nodes'][i]}>{p['nodes'][j]}" for i in range(N) for j in range(i + 1, N) if mat[i, j])) + '|' + ','.join(map(str, perm))
+
+def n10():
+    p = evidence(load(10))['logic-samples.json']
+    mon = [0] + [1 << i for i in range(8)] + [1 << i | 1 << j for i in range(8) for j in range(i + 1, 8)]
+    feat = [sum((1 << k for k, m in enumerate(mon) if x & m == m)) for x in range(256)]
+    ex = p['examples']
+    rng = np.random.default_rng(7)
+    pred = [0] * 256
+    for j in range(8):
+        eq = [(feat[x], y >> j & 1) for x, y in ex]
+        best = 999
+        for attempt in range(5000):
+            try:
+                bits = gf2([eq[i] for i in rng.choice(len(ex), 42, replace=False)], len(mon))
+            except AssertionError:
+                continue
+            mask = sum((v << i for i, v in enumerate(bits)))
+            err = sum(((x & mask).bit_count() % 2 != v for x, v in eq))
+            if err < best:
+                best = err
+                bm = mask
+            if err <= 3:
+                break
+        for x, f in enumerate(feat):
+            pred[x] |= (f & bm).bit_count() % 2 << j
+    assert len(set(pred)) == 256
+    msg = bytes((pred.index(y) for y in p.get('message', p.get('encoded_message', p.get('ciphertext', []))))).decode()
+    assert zlib.crc32(msg.encode()) == p['crc32']
+    return msg + '|' + bytes(pred).hex()
+
+def n11():
+    p = evidence(load(11))['partition.json']
+    q = [(sum((1 << i for i in g['vertices'])), g['left_count']) for g in p['quotas']]
+    best = None
+    for ids in I.combinations(range(1, p['vertices']), p['left_size'] - 1):
+        ids = (0,) + ids
+        m = sum((1 << i for i in ids))
+        if not all(((m & x).bit_count() == v for x, v in q)):
+            continue
+        cost = sum((w for a, b, w in p['edges'] if (m >> a ^ m >> b) & 1))
+        if best is None or (cost, ids) < best:
+            best = (cost, ids)
+    return str(best[0]) + '|' + ','.join(map(str, best[1]))
+
+def n12():
+    p = evidence(load(12))['clouds.json']
+    g = np.array(p['global'])
+    out = []
+    for s in sorted(p['scans'], key=lambda s: s['id']):
+        local = np.array(s['points'])
+        for perm, sign in I.product(I.permutations(range(3)), I.product([-1, 1], repeat=3)):
+            x = local[:, perm] * sign
+            delta = (g[:, None, :] - x).reshape(-1, 3)
+            u, c = np.unique(delta, axis=0, return_counts=True)
+            k = np.argmax(c)
+            if c[k] == 21:
+                out.append(s['id'] + ':' + ','.join(map(str, (*perm, *sign, *u[k]))))
+                break
+        else:
+            raise Exception(s)
+    return ';'.join(out)
+
+def n13():
+    p = evidence(load(13))['preferences.json']
+    L = p['left_preferences']
+    R = [{a: i for i, a in enumerate(x)} for x in p['right_preferences']]
+    C = p['costs']
+    best = None
+    for perm in I.permutations(range(len(L))):
+        cost = sum((C[i][j] for i, j in enumerate(perm)))
+        if best and (cost, perm) >= best:
+            continue
+        if any((R[j][i] < R[j][perm.index(j)] for i, k in enumerate(perm) for j in L[i][:L[i].index(k)])):
+            continue
+        best = (cost, perm)
+    return str(best[0]) + '|' + ','.join(map(str, best[1]))
+
+def n14():
+    from functools import lru_cache
+    p = evidence(load(14))['itinerary.json']
+    C = p['costs']
+    N = len(C)
+    req = [0] * N
+    for a, b in p['precedence']:
+        req[b] |= 1 << a
+
+    @lru_cache(None)
+    def f(i, m):
+        if m == (1 << N) - 1:
+            return (0, ())
+        best = (10 ** 9, ())
+        for j, w in enumerate(C[i]):
+            if w is None or m >> j & 1 or req[j] & ~m or (j == N - 1 and m != (1 << N - 1) - 1):
+                continue
+            c, path = f(j, m | 1 << j)
+            best = min(best, (c + w, (j,) + path))
+        return best
+    c, path = f(0, 1)
+    return str(c) + '|' + ','.join(map(str, (0,) + path))
+
+def n15():
+    p = evidence(load(15))['spectrum-graph.json']
+    C = p['costs']
+    N = len(C)
+    adj = [set() for _ in C]
+    for a, b in p['edges']:
+        adj[a].add(b)
+        adj[b].add(a)
+    best = (10 ** 9, ())
+    vec = [-1] * N
+
+    def f(cost, domains):
+        nonlocal best
+        if not domains:
+            best = min(best, (cost, tuple(vec)))
+            return
+        if any((not s for s in domains.values())):
+            return
+        if cost + sum((min((C[i][j] for j in s)) for i, s in domains.items())) > best[0]:
+            return
+        k = min(domains, key=lambda i: (len(domains[i]), -len(adj[i] & domains.keys())))
+        for j in sorted(domains[k], key=lambda j: C[k][j]):
+            vec[k] = j
+            f(cost + C[k][j], {i: s - {j} if i in adj[k] else s for i, s in domains.items() if i != k})
+        vec[k] = -1
+    f(0, {i: set(range(4)) for i in range(N)})
+    return str(best[0]) + '|' + ''.join(map(str, best[1]))
+
+def n16():
+    p = evidence(load(16))['observations.json']
+    w = p['weights']
+    N = len(w)
+
+    def enum(a, b):
+        for k in range(min(15, b - a) + 1):
+            for ids in I.combinations(range(a, b), k):
+                yield ((k, sum((w[i] for i in ids)), sum(((i + 1) ** 3 for i in ids))), ids)
+    d = {k: v for k, v in enum(0, 17)}
+    for (k, s, c), v in enum(17, 34):
+        other = (15 - k, p['sum'] - s, p['check'] - c)
+        if other in d:
+            ans = ','.join(map(str, d[other] + v))
+            if sha(ans.encode()) == p['answer_sha256']:
+                return ans
+
+def n17():
+    e = evidence(load(17))
+    p = e['control-points.json']
+    r = e['surveys.json']
+    tr = {}
+    bad = []
+    for f in sorted(set((t['frame'] for t in p['ties']))):
+        group = [t for t in p['ties'] if t['frame'] == f]
+        a = np.array([t['global'] for t in group])
+        b = np.array([t['local'] for t in group])
+        for perm, sig, s in I.product(I.permutations(range(2)), I.product([-1, 1], repeat=2), p['scales']):
+            M = np.eye(2, dtype=int)[list(perm)] * np.array(sig)[:, None] * s
+            offs = a - b @ M.T
+            off, count = collections.Counter(map(tuple, offs)).most_common(1)[0]
+            if count == p['valid_per_frame']:
+                tr[f] = (M, np.array(off))
+                bad.extend((t['id'] for t, v in zip(group, offs) if tuple(v) != off))
+                break
+        else:
+            raise Exception(f)
+
+    def glob(t):
+        M, off = tr[t['frame']]
+        return M @ np.array(t['local']) + off
+    stations = r['stations']
+    X = np.array([glob(t) for t in stations])
+    R = np.array([t['square_range'] for t in stations])
+    vals = (X * X).sum(axis=1) - R
+    for i, j, k in I.combinations(range(len(X)), 3):
+        try:
+            z = np.linalg.solve(2 * (X[[j, k]] - X[i]), vals[[j, k]] - vals[i])
+        except np.linalg.LinAlgError:
+            continue
+        if max(abs(z - np.round(z))) > 1e-05 or max(abs(z)) > 2048:
+            continue
+        z = np.round(z).astype(int)
+        ok = ((X - z) ** 2).sum(axis=1) == R
+        if sum(ok) == 19:
+            return ','.join(map(str, z)) + '|' + ','.join(sorted(bad)) + '|' + ','.join(sorted((t['id'] for t, v in zip(stations, ok) if not v)))
+
+def n18():
+    p = evidence(load(18))['echo-ranges.json']
+    d = collections.defaultdict(list)
+    for a, b, c in p['replicates']:
+        d[tuple(sorted([a, b]))].append(c)
+    by = collections.defaultdict(list)
+    for (a, b), v in d.items():
+        by[collections.Counter(v).most_common(1)[0][0]].append((a, b))
+    clusters = {k: {k} for k in p['leaves']}
+    out = []
+    for h, edges in sorted(by.items()):
+        a, b = edges[0]
+        c = clusters[a] | clusters[b]
+        for x in c:
+            clusters[x] = c
+        out.append(str(h) + ':' + ','.join(sorted(c)))
+    return ';'.join(out)
+
+def n19():
+    from scipy.optimize import linprog
+    p = evidence(load(19))['reservoir.json']
+    E = p['edges']
+    N = p['nodes']
+    A = np.zeros((N, len(E)))
+    b = np.zeros(N)
+    amount = next((v for k, v in p.items() if k not in ['nodes', 'edges']))
+    b[0] = amount
+    b[-1] = -amount
+    for i, (_, a, z, cap, c) in enumerate(E):
+        A[a, i] = 1
+        A[z, i] = -1
+    out = linprog([e[-1] for e in E], A_eq=A, b_eq=b, bounds=[(0, e[3]) for e in E], method='highs')
+    assert out.success, out.message
+    x = np.rint(out.x).astype(int)
+    assert np.max(abs(x - out.x)) < 1e-06
+    return str(sum((int(v) * e[-1] for v, e in zip(x, E)))) + '|' + ','.join((e[0] + ':' + str(v) for e, v in sorted(zip(E, x)) if v > 0))
+
+def n20():
+    import random
+    p = evidence(load(20))['observations.json']
+    E = p['constraints']
+    vs = set((v for a, b, x in E for v in (a, b)))
+    orig = p.get('origin', min(vs))
+    rng = random.Random(1)
+    for _ in range(100000):
+        edges = E.copy()
+        rng.shuffle(edges)
+        pos = {orig: 0}
+        for i in range(len(vs)):
+            for a, b, x in edges:
+                if a in pos and b not in pos:
+                    pos[b] = pos[a] + x
+                elif b in pos and a not in pos:
+                    pos[a] = pos[b] - x
+            if len(pos) == len(vs):
+                break
+        if len(pos) == len(vs) and sum((pos[b] - pos[a] != x for a, b, x in E)) == 6:
+            ans = ','.join(sorted(pos, key=pos.get))
+            if sha(ans.encode()) == p['answer_sha256']:
+                return ans
+
+if __name__ == "__main__":
+    solvers = [n1, n2, n3, n4, n5, n6, n7, n8, n9, n10,
+               n11, n12, n13, n14, n15, n16, n17, n18, n19, n20]
+    previous = initial()
+    print("Census token:", previous, flush=True)
+    for number, solve in enumerate(solvers, 1):
+        plaintext = decrypt(number, previous)  # includes SHA-256 validation
+        current_page = json.loads(plaintext)
+        previous = solve()
+        assert isinstance(previous, str), f"No solution for page {number}"
+        print(f"Page {number}: solved", flush=True)
+    flag = decrypt(21, previous)
+    print("Page 21: SHA-256 verified")
+    print(flag)
+
+
+```

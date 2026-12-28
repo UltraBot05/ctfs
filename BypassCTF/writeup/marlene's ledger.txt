@@ -1,0 +1,213 @@
+# Marlene's Ledger — CTF Writeup
+
+- **Event / format:** BYPASS_CTF
+- **Challenge:** Marlene's Ledger (100 pts) — author `jasuskixd`
+- **Category:** Crypto / misc (multi-stage)
+- **Flag:** `BYPASS_CTF{m3rcy_w45_n3v3r_4_num83r}`
+
+---
+
+## TL;DR
+
+It *looks* like one 100-point challenge. It's actually **24 puzzles stacked on top of
+each other**. You get a single JSON file. The last "page" inside it is the flag, but it's
+encrypted with a key you can only build by solving the page before it... which is encrypted
+with a key from the page before *that*... all the way down.
+
+The whole thing is a chain:
+
+```
+4 warm-up problems  ->  SHA256  ->  "native token"
+native token        ->  decrypts page 1
+answer to page 1    ->  decrypts page 2
+answer to page 2    ->  decrypts page 3
+...
+answer to page 23   ->  decrypts page 24  ==  THE FLAG
+```
+
+The single most important thing to notice: **every page stores the SHA256 of its own
+decrypted contents.** That means you never have to guess whether you got a stage right —
+if your answer is wrong, the next page won't decrypt (zlib errors or the hash won't match).
+You have a free "correct / incorrect" oracle at every single step. That turns a terrifying
+24-stage challenge into "just do them one at a time and the game tells you when you're
+right."
+
+---
+
+## 1. What's in the file
+
+`Marlenes_Ledger.json` has four top-level keys:
+
+```json
+{
+  "title": "Marlene's Ledger",
+  "calibration": [ ... 4 warm-up problems ... ],
+  "token": "SHA256 compact ASCII JSON array of the four requested answers, in order, lowercase hex.",
+  "notebook": { "format": ..., "salt": ..., "rule": ..., "pages": [ ...24 pages... ] }
+}
+```
+
+### The `notebook.rule` (the engine of the whole challenge)
+
+> For record n (1-based), key = SHA256(UTF-8 previous_answer || salt bytes).
+> HMAC-SHA256(key, uint16be(n) || uint32be(counter)) starting counter 0, concatenate and
+> XOR the base64-decoded body; zlib inflate, check SHA256. First previous_answer is the
+> recovered native token; later previous_answer is the exact canonical answer string from
+> the preceding note. Last plaintext is the literal flag.
+
+In plain English, to decrypt page `n` you need a string called `previous_answer`:
+
+1. `key = SHA256(previous_answer_bytes + salt_bytes)`   (salt is the hex string in the file)
+2. Build a keystream: `HMAC-SHA256(key, uint16be(n) || uint32be(counter))` for counter =
+   0,1,2,... glued together until it's long enough.
+3. `compressed = base64_decode(page.body) XOR keystream`
+4. `plaintext = zlib.decompress(compressed)`
+5. Sanity check: `SHA256(plaintext) == page.sha256`  ← **this is your oracle**
+
+For page 1, `previous_answer` = the "native token". For every later page, it's the
+**canonical answer string of the previous note** (and the last page's plaintext is the flag).
+
+So the real work is: decrypt a page, read the mini-puzzle inside it, solve it to produce the
+exact "canonical answer" string the note asks for, and use that to unlock the next page.
+
+---
+
+## 2. Building the "native token" (the key to page 1)
+
+The `calibration` array holds four small problems. Solve all four, put the answers in a
+JSON array `[ans0, ans1, ans2, ans3]`, serialize it **compactly** (no spaces), and
+`SHA256` it. That hex digest is the native token.
+
+The four warm-ups:
+
+- **Linear register (F257):** a 4×6 matrix; each probe is `input(6) -> output(4)` where each
+  output is a dot product of an unknown matrix row with the input mod 257 (some outputs are
+  `null` = erased). Solve 4 independent linear systems. Answer = the 4 rows.
+- **Damaged polynomial (F65537):** 18 points on a degree-6 polynomial, 5 of them wrong.
+  Reed-Solomon style: brute which 5 are corrupt, fit the other 13, verify. Answer =
+  `[7 coefficients (constant first), sorted corrupt row indices]`.
+- **Residue seal:** plain CRT over moduli `[101,103,107,109,113]`. Answer = smallest
+  non-negative integer with those residues.
+- **Subset moments (F257):** pick 6 of 12 elements so their power-sums (k=1..6) mod 257 match.
+  Brute `C(12,6)=924` combos. Answer = selected 0-based indices.
+
+> Format gotcha: the second answer is **nested** `[[coeffs...],[indices...]]`, not flat.
+> If page 1 refuses to decrypt, this is the first thing to try. (The SHA256 oracle told me
+> the nested form was correct.)
+
+Script: `solve_cal.py` writes these four answers to `answers.json`.
+
+---
+
+## 3. The 23 notes (the actual puzzles)
+
+Each decrypted page is a little JSON "note" with a human-readable `description`, some
+`evidence`, and — crucially — a line telling you the **exact format** of the "Canonical
+answer" it wants. That format string matters: get the math right but the formatting wrong
+(separators, ordering, index base, upper/lowercase, zero-padding) and the next page still
+won't open. When the math checked out locally but the next page rejected, the fix was
+always the string formatting, never the algebra.
+
+A theme runs through almost all of them: **"recover a hidden model from noisy samples."**
+Many notes state an exact number of corrupted rows (e.g. "five are false"). That fault count
+is a hard constraint — I solved them robustly (usually RANSAC: pick the minimum number of
+samples needed, solve exactly, count how many of the rest agree, and require *exactly*
+`total - faults` agreements). If you can't hit the stated inlier count, your model is wrong.
+
+Here's each stage in one line:
+
+| #  | What it is | Technique |
+|----|-----------|-----------|
+| 1  | Affine map + output-bus permutation, CBC-style capture over F31 | majority-vote the permutation, RANSAC the affine map, invert the chain |
+| 2  | Order-11 linear recurrence (LFSR) over F65537, 1 bad sample/trace | the first post-seed equation uses only exact seeds → RANSAC those |
+| 3  | Invertible GF(2) affine map, 20→20 bits, sparse bit faults | solve each output bit's parity mask robustly, invert |
+| 4  | Unknown prime + affine relabel + **two** degree-8 polys shared as unordered (sum,product) | find prime by consensus, recover `S=f+g` and `Q=f*g`, then `f,g = (S ± √(S²−4Q))/2` via polynomial square root |
+| 5  | Phase sync on a complete graph (F257), 260 bad edges | vote each node's phase using 2-hop paths from the anchor |
+| 6  | Per-channel affine + CRT, 5 bad channels, SHA-checked | fit each channel's affine, then CRT-with-errors (brute the 5 bad, verify by hash) |
+| 7  | Min-cost CYK parse of a terminal string, lexicographic tie-break | weighted CKY DP, store (cost, smallest serialization) per cell |
+| 8  | Triangular quadratic boolean map (x_i depends on lower bits + one product) | learn each bit's ANF over GF(2), invert the 11 targets |
+| 9  | Pick 15 of 34 bits matching a weight-sum and a cube-of-index sum | meet-in-the-middle |
+| 10 | Stateful stream cipher `c=m+k[i%period]+a*c[i-1]`, 1 bad cell | the state is linear in known c,y → brute `(period,a)`, majority-vote the keystream |
+| 11 | Feistel on nibbles with two unknown 16-entry S-boxes | each probe directly reveals one F and one G entry; fill the tables, invert |
+| 12 | 7 tables of 5-variable congruences mod different primes, 3 bad rows each | robust 5×5 solve per prime, CRT per unknown |
+| 13 | Stateful affine cipher over F257 (`y=a*x+b+S`, `S` evolves) | the state is linear in known x,y → solve 3×3 for `(a,b,S0)` |
+| 14 | Monic degree-9 poly over F257 from noisy points, 5 bad | fit `f(x)−x⁹` robustly as degree-8, find roots |
+| 15 | 7-dimensional affine map over GF(2⁸) (AES field), 11 bad cells | per-output-coordinate robust GF(2⁸) linear solve, invert the matrix |
+| 16 | Order-9 recurrence over F257; given the last 24 of a length-120 stream | recover coeffs robustly, run the recurrence **backward** to the start |
+| 17 | Prefix-free dictionary of 2–4 letter codewords, inferred from 3-symbol glosses | solve codeword lengths as a CSP (sum per example), derive strings, decode |
+| 18 | Integer linear model + exactly one feature-interaction term, 14 bad rows | try all 15 feature pairs, exact rational RANSAC regression |
+| 19 | 13×13 binary image with 63 missing cells, XOR parity equations | plug in known cells, solve the GF(2) linear system |
+| 20 | Per-channel odd exponents, discrete-log flavored, mod 65537 | baby-step giant-step dlog (group order 2¹⁶ is tiny), then invert |
+| 21 | Per-prime: pick the right quadratic root using extra "tags", then CRT | solve `x²−Sx+P`, choose the root matching the tags, CRT |
+| 22 | Exact monic degree-9 poly over p≈10⁶, splits into 9 linear factors | brute-force evaluate all field elements |
+| 23 | 32-bit GF(2) affine (bit permutation ⊕ common parity ⊕ constant), 17 bad probes | same per-bit robust GF(2) solve as #15/#3, invert, read 32-bit words as little-endian ASCII |
+
+Notes 1, 10, 11, 13, 15, 20, 23 produce an **ASCII message** as their canonical answer; the
+rest produce numbers/indices/trees. Several notes embed their own SHA256 or CRC32 of the
+answer, which is a second local check on top of the chain oracle.
+
+Page 24 has no puzzle — its plaintext *is* the flag.
+
+---
+
+## 4. How to reproduce (step by step)
+
+You need Python 3.8+ (standard library only — no pip installs). Everything is in this folder.
+
+```
+Marlenes_Ledger.json     # the challenge
+solve_cal.py             # solves the 4 calibration warm-ups -> answers.json
+solve_ledger.py          # the full chain driver + all 23 note solvers
+```
+
+Run it:
+
+```bash
+# 1) produce the 4 calibration answers
+python -I -X utf8 solve_cal.py "Marlenes_Ledger.json" "answers.json"
+
+# 2) run the chain (reads answers.json, walks all 24 pages, prints the flag)
+python -I -X utf8 solve_ledger.py "Marlenes_Ledger.json"
+```
+
+(On Windows pass full paths if the space in the folder name trips your shell. `-I` runs
+Python isolated — a good habit when a script sits next to untrusted challenge data. `-X utf8`
+keeps Windows console output happy.)
+
+Expected tail of the output:
+
+```
+...
+note 23 answer: KRKP5X477YEB2SWGB23BYDUQUNY4TSU5RATZ6J5AZKXCDW4M
+>>> FLAG PAGE PLAINTEXT: BYPASS_CTF{m3rcy_w45_n3v3r_4_num83r}
+FLAG PAGE 24 : BYPASS_CTF{m3rcy_w45_n3v3r_4_num83r}
+```
+
+`solve_ledger.py` caches each confirmed answer to `chain_answers.json`, so a re-run resumes
+instantly. Delete that file to re-solve everything from scratch.
+
+### How the driver is structured (so you can read it)
+
+- `decrypt(n, prev_bytes)` — does the HMAC-keystream + XOR + inflate + SHA256-check; returns
+  the plaintext or `None` (None = wrong key). This is the oracle.
+- `prev_for(n)` — the token for page 1, else `answers[n-2]`.
+- `SOLVERS = {1: solve_note1, ...}` — one function per note. Each takes the decrypted note
+  JSON and returns the canonical answer string.
+- `commit(n, candidate)` — tries to decrypt page `n+1` with the candidate; only advances if
+  it works. That's the whole safety net: a wrong answer simply won't commit.
+
+---
+
+## 5. Lessons / takeaways
+
+1. **Find the oracle first.** The per-page `sha256` turned a scary 24-stage chain into a
+   series of independent, verifiable steps. Always look for the built-in "am I right?" signal.
+2. **Respect the stated fault counts.** "Five are false" is a constraint, not a vibe. Requiring
+   *exactly* `total − faults` inliers both finds the model and identifies the bad rows.
+3. **When math passes but the next stage fails, blame the string.** Ordering, separators,
+   zero-padding, index base, and casing broke me more than any algebra did.
+4. **Most of these are the same move in disguise:** recover a hidden linear/affine model from
+   noisy samples (over F_p, GF(2), or GF(2⁸)), then invert it. Build reusable helpers
+   (modular Gaussian elimination, GF(2) bit-solve, RANSAC, CRT) once and reuse them.
+
+Flag: `BYPASS_CTF{m3rcy_w45_n3v3r_4_num83r}`

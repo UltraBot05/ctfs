@@ -1,0 +1,96 @@
+"""
+THE SILENCE OF FIREFLIES
+========================
+
+Final flag candidate
+    BYPASS_CTF{YOU_CAN_TRUST_SPECTRO}
+
+This reading has not been verified on the scoreboard. The picture does
+not show separators or braces. The F in CTF and the R in TRUST and SPECTRO
+look alike, so the spelling and word breaks are inferred from context.
+
+REPRODUCE IT IN POWERSHELL
+--------------------------
+1. Keep this file next to The_Silence_of_Fireflies.zip. Leave the ZIP intact.
+2. Open PowerShell in that folder and run these two commands.
+
+    python -m pip install numpy pillow
+    python The_Silence_of_Fireflies.txt
+
+3. Open The_Silence_of_Fireflies_spectrogram.png in the same folder.
+   Read the top row left to right, then continue on the bottom row.
+
+HOW TO CHECK THE RESULT
+-----------------------
+The WAVs are three consecutive parts of one recording. Join them in numerical
+order first because a Morse character crosses a file boundary.
+
+The loud 700 Hz tone uses 70 ms dots and 210 ms dashes. A gap of three
+units separates letters. The script reads the following Morse message.
+
+    BYPASS_CTF(D0NT_TRUST_Y0UR_34RS)
+
+This says "don't trust your ears". Look above the Morse tone in the
+spectrogram. Time runs left to right and high frequencies are at the top.
+Compare the bright shapes with this manual transcription.
+
+    BYPASSCTFYOUCANT
+    RUSTSPECTRO
+
+The last T on the first line starts TRUST. Join both lines before adding
+spaces and you get BYPASS CTF / YOU CAN TRUST SPECTRO. Use the challenge
+prefix BYPASS_CTF and wrap the words in braces with underscores between them.
+
+The script below reads the Morse message and generates the image from
+the ZIP. The final transcription is a visual interpretation, not OCR.
+"""
+
+from pathlib import Path
+from zipfile import ZipFile
+from io import BytesIO
+from itertools import groupby
+import wave
+import numpy as np
+from PIL import Image
+
+folder = Path(__file__).resolve().parent
+parts = []
+with ZipFile(folder / "The_Silence_of_Fireflies.zip") as archive:
+    for number in (1, 2, 3):
+        name = f"Transmission_{number:02d}.wav"
+        with wave.open(BytesIO(archive.read(name)), "rb") as track:
+            assert track.getparams()[:3] == (1, 2, 24000)
+            parts.append(np.frombuffer(track.readframes(track.getnframes()), "<i2"))
+
+samples = np.concatenate(parts).astype(float)
+print("Duration in seconds", len(samples) / 24000)
+
+# Each 70 ms Morse unit contains 1680 samples.
+tones = samples.reshape(-1, 1680).std(axis=1) > 2000
+letters = []
+symbol = ""
+for on, group in groupby(tones):
+    units = len(list(group))
+    if on:
+        symbol += "." if units == 1 else "-"
+    elif units >= 3 and symbol:
+        letters.append(symbol)
+        symbol = ""
+if symbol:
+    letters.append(symbol)
+
+codes = ".- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --.."
+codes += " ----- .---- ..--- ...-- ....- ..... -.... --... ---.. ----. ..--.- -.--. -.--.-"
+alphabet = dict(zip(codes.split(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_()"))
+print("Morse", "".join(alphabet.get(code, "?") for code in letters))
+
+# Transform 64 ms windows, taking one column every 15 ms.
+frames = np.lib.stride_tricks.sliding_window_view(samples, 1536)[::360]
+spectrum = abs(np.fft.rfft(frames * np.hanning(1536), axis=1))
+# Keep roughly 2.0 to 8.6 kHz and place higher frequencies at the top.
+band = spectrum[:, 130:550].T[::-1]
+brightness = (np.log10(1 + band) - 2.65) * 145
+picture = Image.fromarray(np.clip(brightness, 0, 255).astype("uint8"))
+output = folder / "The_Silence_of_Fireflies_spectrogram.png"
+picture.save(output)
+print("Open", output)

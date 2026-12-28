@@ -1,0 +1,7 @@
+100
+Author: jasuskixd
+A portable recorder recovered from a deserted cabin contains a series of short tones interspersed with unfamiliar calibration sounds. Tommy suspects the recording was used to carry a message rather than music. The original transmission appears to have survived, even though its timing and channels no longer sound as expected.
+
+Flag format: BYPASS_CTF{...}
+
+the .wav is present, i don't remember what the .bin is for, i genuinely don't. it may have been with the challenge or AI made it or teammate sent it or it was there and now they removed from platform so it isn't. Let's call this phrase uncertain throughout this markdown file.

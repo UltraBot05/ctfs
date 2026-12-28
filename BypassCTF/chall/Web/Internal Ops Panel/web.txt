@@ -1,0 +1,12 @@
+Internal Ops Panel
+250
+Author: devjr
+A small internal tool some ops teams use to trigger automated jobs from a web form, instead of SSHing in by hand.
+
+Find out what it trusts that it really shouldn't.
+
+Your instance
+Status: running · URL: http://52.64.166.37:20115/ · Time left: 11m 57s
+Start / Resume
+Extend +50min
+Stop

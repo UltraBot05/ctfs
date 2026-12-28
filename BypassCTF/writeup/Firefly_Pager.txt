@@ -1,0 +1,61 @@
+Firefly Pager
+============
+
+Flag
+BYPASS_CTF{F0LLOW_THE_C4LL_GR4PH}
+
+Input
+handout.zip, member handout/firefly_pager.bin
+
+Method
+The first two little-endian words are the initial stack pointer (0x20004000)
+and reset vector (0x00000009). The Thumb reset code at 0x8 branches to the
+startup routine at 0xf8. Follow the calls from there. The routine prepares
+state, generates a byte stream, XORs it with the embedded data, and writes
+the resulting bytes to 0x40000000. Capturing the actual writes avoids
+mistaking other plausible data or routines for the transmitted code.
+
+Reproduce
+Place solve_firefly_pager.py beside handout.zip, install Unicorn with
+python -m pip install unicorn
+then run
+python solve_firefly_pager.py
+
+The script below reads the original ZIP directly. It maps flash, RAM and
+the output register in Unicorn, starts at the reset vector, and stops at WFI.
+The output was verified by running it locally. No online submission was made.
+
+Solver
+------
+from struct import unpack_from
+from zipfile import ZipFile
+from unicorn import (Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS,
+                     UC_HOOK_MEM_WRITE, UC_HOOK_CODE)
+from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_XPSR
+
+with ZipFile("handout.zip") as archive:
+    firmware = archive.read("handout/firefly_pager.bin")
+
+sp, reset = unpack_from("<II", firmware)
+cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+cpu.mem_map(0, 0x1000)
+cpu.mem_write(0, firmware)
+cpu.mem_map(0x20000000, 0x4000)
+cpu.mem_map(0x40000000, 0x1000)
+cpu.reg_write(UC_ARM_REG_SP, sp)
+cpu.reg_write(UC_ARM_REG_XPSR, 0x01000000)
+output = bytearray()
+
+def capture(uc, access, address, size, value, data):
+    if address == 0x40000000:
+        output.append(value & 255)
+
+def halt(uc, address, size, data):
+    if bytes(uc.mem_read(address, 2)) == b"\x30\xbf":  # WFI
+        uc.emu_stop()
+
+cpu.hook_add(UC_HOOK_MEM_WRITE, capture)
+cpu.hook_add(UC_HOOK_CODE, halt)
+cpu.emu_start(reset, 0x1000, count=1_000_000)
+print(output.decode("ascii"))
+

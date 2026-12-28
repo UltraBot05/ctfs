@@ -1,0 +1,25 @@
+Challenge : Butter+Flyyy (150)
+Author    : Jack Sparrow
+Flag      : BYPASS_CTF{YOu_GOt_FlaG}
+
+Approach
+1. The zip holds five vertical image strips: i.png, am.png, a.png, good.png, boy.png.
+2. "Five voices, each owned a single word" = the five filenames.
+   "The way a man speaks when he vouches for himself" = "I am a good boy".
+3. Joining the strips left to right in that order rebuilds one seamless photo
+   of birds on two wires.
+4. "Never only what the eye can see" points to hidden data. Reading the least
+   significant bit of each pixel (row by row, R,G,B, MSB first) from the joined
+   image reveals the flag, starting at byte 151302. It crosses a strip boundary,
+   so the order matters.
+
+Solve script (run inside the handout folder; needs pillow and numpy)
+
+from PIL import Image
+import numpy as np, re
+
+parts = [np.array(Image.open(f"{n}.png").convert("RGB"))
+         for n in ["i", "am", "a", "good", "boy"]]
+img = np.hstack(parts)
+data = np.packbits(img.reshape(-1) & 1).tobytes()
+print(re.search(rb"BYPASS_CTF\{.*?\}", data).group().decode())

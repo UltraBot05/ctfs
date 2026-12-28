@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+r"""
+What Silence Conceals  |  BYPASS CTF  |  100 points
+
+Accepted flag confirmed by the player
+BYPASS_CTF{Bruce_Culbreath_2024_USA}
+
+Google lists Bruce Culbreath as the contributor. The source image records
+23 December 2023. The Brooklyn Museum is in New York, United States.
+The challenge accepts 2024. The upload year remains unverified.
+
+Run from PowerShell with Python 3.10 or later and Pillow installed.
+Steghide can be on PATH or in the default WSL distro.
+
+    python -I "What Silence Conceals.txt" "What_Silence_Conceals (2).zip"
+    python -I "What Silence Conceals.txt" --saved-note
+
+The first command extracts the note and compares both images. The second
+checks the input and uses the verified transcription, skipping Steghide.
+Both commands print the accepted flag after verifying the photograph.
+Use --online to recheck the Google thumbnail. The default uses the saved
+copy under silence_review when available. Without it, the script fetches
+only the public thumbnail. It never uploads the ZIP or submits a flag.
+
+If needed, install Pillow with python -m pip install Pillow. In Kali, use
+sudo apt install steghide. The unnumbered ZIP and copies (1) and (2)
+are identical. Their SHA-256 is
+6fcfcc32f46c72c9ac6f1ac7787309d1e00b78ff485b7bf5e46d4b80885b3ee6
+
+1. Read the poem and extract the clue.
+
+   The eight initials of the first stanza spell STEGHIDE. The final line
+   gives SURVIVE in capitals. Extract unknown_img.jpeg from the ZIP without
+   resaving it. For a manual check, run this in the extracted directory.
+
+       steghide extract -sf unknown_img.jpeg -p SURVIVE -xf hidden.txt
+
+   The recovered note is transcribed verbatim as NOTE below. Its template
+   asks for the photographer, year and abbreviated country. The
+   challenge JPEG has no EXIF date, so the ZIP timestamp is irrelevant.
+
+2. Find the original photograph.
+
+   Identify the object from the crown, eyes and exposed wooden neck.
+   The Brooklyn Museum lists Head of a Guardian, accession 86.21.
+   https://www.brooklynmuseum.org/objects/113653
+   https://www.brooklynmuseum.org/visit
+
+   Search Google for "Brooklyn Museum New York photos". Click See photos
+   on the museum listing. Scroll the collection labels sideways and select
+   Head of a Guardian. Close just the large preview to see the full grid.
+   https://www.google.com/search?q=Brooklyn+Museum+New+York+photos
+
+   Find the photo with a bright white spot to the right of the crown,
+   a dark upright strip behind it, a blurred red mark at left, and the
+   sloping edge of a rectangular white block below the entire wooden neck.
+   The preview crops a little off the top of the crown. The source was
+   the 38th thumbnail when checked. The order may change.
+
+   Click the thumbnail. The credit at upper left reads Bruce Culbreath.
+   The contributor link on that specific photo is
+   https://maps.google.com/maps/contrib/104524136178690390843
+   The Google gallery link below may reopen the normal search results.
+   If so, use the gallery steps above. The selected photo's ID is
+   CIHM0ogKEICAgIC1wsb2dQ
+   https://www.google.com/search?q=Brooklyn+Museum+New+York+photos#lpg=cid:ChEqDS9nLzExZ2N4azF3azkwCw%3D%3D,ik:CAoSFkNJSE0wb2dLRUlDQWdJQzF3c2IyZFE%3D
+
+3. Check the actual photo and date.
+
+   Use the gallery thumbnail, available at SOURCE below. This is the
+   original 243 x 304 crop. If the URL expires, go back to the gallery
+   grid, open the matching thumbnail image in a new tab and save the JPEG
+   without resaving its pixels. Pass its path with --source FILE.
+   To check the date manually on the saved source, run
+
+       exiftool -DateTimeOriginal silence_review/Bruce_Culbreath_2023.jpg
+
+   Both the thumbnail and the 765 x 1020 display photo contain the EXIF
+   DateTimeOriginal value 2023:12:23 16:51:17. The script reads tag 36867
+   in the Exif IFD. It compares all 73,872 pixels without cropping, flipping
+   or fitting the images. The mean absolute RGB differences are 2.45, 1.28
+   and 3.04 on a 0 to 255 scale. Compression and embedding change the bytes.
+
+4. Reproduce the accepted flag.
+
+   Keep the capitalization of Bruce Culbreath and replace the space with
+   an underscore. Use USA for the country where the museum is located.
+   The player tried this spelling with 2023 and the checker rejected it.
+   Changing only the year to 2024 succeeded. This is how we established
+   the year required by the challenge. The original EXIF date still reads
+   December 23, 2023. The gallery's relative date did not establish an
+   upload year. The script records the confirmed year separately because
+   it cannot be derived from the ZIP or the source EXIF alone.
+"""
+from argparse import ArgumentParser
+from datetime import datetime
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+from PIL import Image, ImageChops, ImageStat
+
+HERE = Path(__file__).resolve().parent
+CACHE = HERE / "silence_review" / "Bruce_Culbreath_2023.jpg"
+SOURCE = "https://lh3.googleusercontent.com/gps-cs-s/ALf8eb5CwqUFR5y04hARlxAPXWNcW3eLCaDjgrJMfEuzg_ZWjh-ifpzaRnkG44X4PkctjnAPHgNafh0rRO-CeCRPBSQgcxothka7_548FnEMqePNufB8CicWKfEcPl2nGIWDlN1Agx16=w243-h304-n-k-no-nu"
+CREDIT = "Bruce Culbreath"
+SITE_COUNTRY = "United States"
+COUNTRY_CODE = "USA"
+ACCEPTED_YEAR = 2024  # Confirmed by the player's submission, independent of EXIF.
+IMAGE_SHA = "d9ddc1a71e2d6b808f8384ab594887ce34137337c3168071f593ca08d8c72a80"
+SOURCE_SHA = "738c0031d06bf26f7df6bedff088b03c8e8c84e8b4b0143ada798bb530dc33cc"
+NOTE_SHA = "234e007efe9f4f7d34678f7227fbf76898e3eec08b6bc9c7ee36ecd476e78a17"
+NOTE = b"""Wow ! You got here
+Name the person who captured the image, the year and the country (abbreviation)
+
+BYPASS_CTF{Name_Year_Country}
+"""
+FIRST_WORDS = "Silent The Echoes Guarded Hollow In Deeper Even"
+TOOL = "".join(word[0] for word in FIRST_WORDS.split()).lower()
+PASSWORD = "SURVIVE"
+
+
+def extract(jpeg):
+    if shutil.which(TOOL):
+        cmd = [TOOL]
+    elif shutil.which("wsl"):
+        cmd = ["wsl", "--", TOOL]
+    else:
+        raise SystemExit("Install Steghide or use --saved-note for the verified transcription.")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        folder = Path(tmp)
+        (folder / "input.jpeg").write_bytes(jpeg)
+        p = subprocess.run(cmd + ["extract", "-sf", "input.jpeg", "-p", PASSWORD,
+                                  "-xf", "hidden.txt"], cwd=folder, capture_output=True)
+        if p.returncode:
+            msg = (p.stderr + p.stdout).replace(b"\0", b"").decode(errors="replace")
+            raise SystemExit("Steghide failed. " + msg + "\nUse --saved-note to skip extraction.")
+        return (folder / "hidden.txt").read_bytes()
+
+
+def get_reference(args):
+    if args.source:
+        return args.source.read_bytes()
+    if CACHE.is_file() and not args.online:
+        return CACHE.read_bytes()
+    with urllib.request.urlopen(SOURCE, timeout=20) as response:
+        return response.read(2_000_000)
+
+
+def compare(jpeg, reference):
+    if sha256(reference).hexdigest() != SOURCE_SHA:
+        raise SystemExit("The reference changed. Check the source and credit manually.")
+    with Image.open(BytesIO(jpeg)) as given, Image.open(BytesIO(reference)) as original:
+        if original.size != given.size or given.size != (243, 304):
+            raise SystemExit("Expected the same 243 x 304 crop in both files.")
+        diff = ImageChops.difference(given.convert("RGB"), original.convert("RGB"))
+        means = ImageStat.Stat(diff).mean
+        print("Mean absolute differences (R, G, B)", *(round(x, 2) for x in means))
+        if max(means) > 5:
+            raise SystemExit("Pixel comparison failed. Recheck the photograph.")
+        timestamp = original.getexif().get_ifd(0x8769)[0x9003]
+        return datetime.strptime(timestamp, "%Y:%m:%d %H:%M:%S")
+
+
+def main():
+    parser = ArgumentParser(description="Reproduce the What Silence Conceals result.")
+    parser.add_argument("archive", type=Path, nargs="?")
+    parser.add_argument("--saved-note", "--tries", action="store_true",
+                        help="Use the verified transcription instead of running Steghide.")
+    parser.add_argument("--year", type=int, choices=[ACCEPTED_YEAR], help="Optional check of the accepted year.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--source", type=Path, help="Use a local copy of the exact thumbnail.")
+    group.add_argument("--online", action="store_true", help="Check the live thumbnail.")
+    args = parser.parse_args()
+    options = [HERE / f"What_Silence_Conceals{s}.zip" for s in (" (2)", " (1)", "")]
+    archive = args.archive or next((p for p in options if p.exists()), None)
+    if not archive or not archive.is_file():
+        parser.error("Supply the path to the original ZIP.")
+    with zipfile.ZipFile(archive) as z:
+        jpeg = z.read("unknown_img.jpeg")
+    if sha256(jpeg).hexdigest() != IMAGE_SHA:
+        raise SystemExit("Unexpected challenge JPEG. Recheck the source before using the credit.")
+    print("Verified challenge image in", archive.name)
+    note = NOTE if args.saved_note else extract(jpeg)
+    if sha256(note).hexdigest() != NOTE_SHA:
+        raise SystemExit("The recovered note differs from the original.")
+    print("Verified transcription" if args.saved_note else "Extracted with " + TOOL)
+    print(note.decode())
+    time_taken = compare(jpeg, get_reference(args))
+    print("Gallery credit", CREDIT)
+    print("Original capture time", time_taken)
+    print("Brooklyn Museum, New York,", SITE_COUNTRY)
+    print("Year confirmed by the accepted submission", ACCEPTED_YEAR)
+    template = note.decode().splitlines()[-1]
+    fields = "_".join((CREDIT.replace(" ", "_"), str(ACCEPTED_YEAR), COUNTRY_CODE))
+    print(template.replace("Name_Year_Country", fields))
+
+
+if __name__ == "__main__":
+    main()

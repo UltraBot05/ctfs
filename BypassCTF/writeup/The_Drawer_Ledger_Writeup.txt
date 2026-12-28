@@ -1,0 +1,552 @@
+# BYPASS CTF — The Drawer Ledger
+
+**Points:** 150  
+**Author:** jasuskixd
+
+## Challenge
+
+We were given an image of two scavengers searching through office drawers. The description mentioned duplicate-coloured filing labels, conflicting inventory registers, and one selection worth saving.
+
+The useful part of that description was "duplicate-coloured". It suggested that the clue might not be in the visible picture, but in the way the image stores its colours.
+
+It turned out that the challenge had several stages: image steganography, permutation recovery, a grid puzzle, an optimization problem, and error correction.
+
+## 1. Looking at the original image
+
+The first important thing is to use the original `The_Drawer_Ledger.png` downloaded from the challenge page. Don't use a screenshot or a WebP conversion. The hidden information depends on the PNG's palette indices, so converting the image to RGB or a lossy format can destroy it.
+
+The original file is a 2304 × 2304 indexed PNG. Opening it with Pillow shows that its mode is `P`, which means that its pixels contain numbers pointing into a colour palette rather than raw RGB values.
+
+The palette has 256 entries, but only 64 unique RGB colours. Each visible colour appears exactly four times.
+
+For example, if four palette entries are all the same shade of green, a pixel can use any of those four entries and still look exactly the same. Those four entries can therefore encode two bits of hidden information without visibly changing the image.
+
+I grouped the palette entries by their RGB values and ranked each group by how frequently its indices appeared in the image. Drawing the four ranks as shades of grey revealed a hidden instruction panel at the top of the image, along with what looked like a square of random noise.
+
+This was the point where it became clear that the meme itself wasn't the clue — the duplicate palette entries were.
+
+The SHA-256 of the original challenge file I used was:
+
+```
+37a191b9c18f4c2edede297ff624b951aad3461a08671de3fc78f1e19e49b2bc
+```
+
+## 2. Recovering the hidden grid
+
+The instructions revealed a 208 × 208 grid of 8 × 8 pixel cells, starting at block row 78 and block column 40. In pixel coordinates that is y=624, x=320.
+
+Every cell uses a single logical "ink", but the palette indices representing that ink are different for each visible colour. So simply sorting the four aliases numerically does not recover their actual meaning.
+
+The nice part is that all pixels inside one cell represent the same ink. I used a union-find structure (also called a disjoint-set structure) to join every palette index appearing in the same cell. Once all cells had been processed, this gave four groups of 64 palette entries. This was enough to turn the image into a grid of four logical symbols, 0–3.
+
+The instruction panel also described the scrambling rule:
+
+```
+Y[i,j] = R[i](C[j](X[i,j]))
+```
+
+Here X is the original grid, Y is the hidden grid as extracted from the image, and R and C are permutations of the four symbols for each row and column.
+
+The upper-left 16 × 16 cells are an anchor. Each original anchor symbol is the first byte of SHA-256 of the compact JSON array [i,j], modulo 4. The first row's permutation is the identity.
+
+There are only 24 possible permutations of four symbols. We can first work out the compatible row and column permutations for the anchor, eliminating possibilities that disagree with its known values. If more than one remains, we try one and continue the elimination process.
+
+The first eight positions on each remaining row and column are also known from the instructions, which lets us recover the rest of the permutations.
+
+Once the scrambling is reversed, rail positions 8–11 encode each original row or column number as four base-4 digits. Positions 12–15 contain checks: the sum modulo 4, the XOR, and the constants 3 and 2. All 192 row and 192 column checks passed.
+
+I sorted the interior 192 × 192 grid by those indices, then converted every four base-4 digits into a byte.
+
+The resulting bytes started with:
+
+```
+DRWR
+```
+
+The next two bytes give the length of a JSON description. After that JSON are 256 records, one per cell in a 16 × 16 inventory grid.
+
+## 3. Solving the three inventory grids
+
+The JSON described three 16 × 16 grids, A, B and C.
+
+Each inventory record is nine bytes and contains:
+
+- Group identifiers for the three grids.
+- Three 16-bit masks indicating which symbols are permitted in the cell.
+- A relation value linking the three symbols.
+
+Each grid must contain every symbol 0–15 exactly once in each row, column, and its assigned group. In addition, every ordered pair of symbols between any two grids must appear exactly once.
+
+The formula in the JSON also has to hold for every cell:
+
+```
+(3*A + 5*B + 7*C + A*B + B*C + C*A) % 13 = relation
+```
+
+At first this looks like a huge Sudoku-style constraint problem. A generic exact-cover or SAT solver is possible, but the search was taking a long time.
+
+Instead, I tested whether the grids had been constructed from an XOR-based Latin square. In that construction, each row and column receives a four-bit label, and the cell's symbol is a relabeling of their XOR.
+
+This is a shortcut based on the structure of the actual challenge, not a rule guaranteed by the JSON. It worked here, and the supplied hash and every original constraint confirm the result.
+
+Why does the shortcut help?
+
+For any one nonzero binary coordinate of the row and column labels, exactly eight of the 16 row labels and eight of the 16 column labels have a bit equal to 1. We can fix the first label's bit to 0, leaving only C(15,8) = 6435 candidate bit patterns for each side.
+
+Because each group contains all 16 symbols, each group must contain eight XOR bits equal to 1 and eight equal to 0. This allows us to eliminate almost every pair of row/column bit patterns.
+
+I found exactly 15 valid balanced coordinate functions for each of the three grids. Choosing four independent functions gave a four-bit label for every row and column.
+
+For each XOR label, I intersected the candidate masks of all 16 cells carrying that label. Each intersection contained just one symbol, giving the actual 0–15 symbol assignments.
+
+The three recovered grids produced the expected compact-JSON SHA-256:
+
+```
+e1282c4587bc674d1a81c1eee47fc1d9f666320669a4cc41f02704006db35009
+```
+
+## 4. Finding the one selection worth saving
+
+After recovering A, B and C, the next problem was choosing 16 cells.
+
+We need exactly one selected cell for every row, column, group identifier in each of the three grids, and symbol in each of the three grids. In total there are eight categories, each with 16 possible values.
+
+The cost of a cell is defined by the formula in the JSON:
+
+```
+((mA*131 + mB*137 + mC*149 + gA*73 + gB*193 + gC*211)
+ XOR (r*257 + c*19 + A*37 + B*41 + C*43)) % 65521
+```
+
+I represented the eight values covered by a cell as bits in a 128-bit integer. Two cells are compatible if their bitmasks have no overlapping bits. A complete solution covers all 128 bits.
+
+This makes it possible to use a small recursive exact-cover search. At each step, choose an uncovered requirement with the fewest compatible cells remaining. If the accumulated cost exceeds the provided minimum, stop exploring that branch.
+
+The final selection, written as zero-based (row, column) pairs, was:
+
+```
+(0,7)  (1,5)  (2,8)  (3,6)
+(4,3)  (5,9)  (6,2)  (7,12)
+(8,14) (9,10) (10,1) (11,11)
+(12,4) (13,15) (14,0) (15,13)
+```
+
+**Total cost: 467324**, exactly the expected minimum.
+
+The decryption material consists of the three grids followed by the selected cells in ascending row order. Each selected cell is stored as [r,c,A,B,C,gA,gB,gC].
+
+The challenge specifies how to decrypt the envelope:
+
+1. Serialize this material as compact ASCII JSON.
+2. Hash it with SHA-256 to obtain the key.
+3. Generate a keystream using HMAC-SHA256 with the key and successive four-byte big-endian counters starting at zero.
+4. XOR the ciphertext with the keystream.
+5. Verify the plaintext SHA-256.
+
+The first envelope decrypted successfully. However, the plaintext wasn't the flag — it was another puzzle.
+
+## 5. Fixing the corrupted truth tables
+
+The second payload described an unknown Boolean function with ten binary inputs and degree at most four. There were three shuffled views of its 1024 truth values.
+
+Each view uses the same 28 corrupted entries, plus seven additional errors which are disjoint between views.
+
+The first step is to undo the shuffle. For view sample j, the corresponding input x is:
+
+```
+x = (a*j + b) % 1024
+```
+
+After aligning all three views, taking a majority vote removes the seven additional, view-specific errors. The 28 shared errors remain.
+
+This is a Reed–Muller decoding problem. A degree-four monomial can be identified by XORing the 16 truth values obtained by varying its four variables while fixing all the other variables. Every term of lower degree cancels out. For each monomial there are 64 disjoint subcubes, and each corrupted truth value can affect at most one of their parities.
+
+With only 28 errors, a majority of those 64 parities must still be correct. That reveals the coefficient of the degree-four monomial.
+
+After removing the recovered degree-four terms, the same procedure works for degree three, then degree two, degree one, and finally the constant term.
+
+The decoded function disagreed with the majority truth table in exactly 28 places, just as the puzzle specified.
+
+Finally, I arranged the coefficients as [monomial_mask, coefficient] pairs in numeric mask order and used the same SHA-256/HMAC envelope procedure to decrypt the flag.
+
+The final plaintext SHA-256 matched the expected hash:
+
+```
+b1e29535b2a04f7a8b6dac9edd57eb2a7430dc38dbb1e453a44e08c40df7739b
+```
+
+## 6. Reproducing the solve
+
+The solver below combines the whole process into one Python script. It uses only Python, Pillow, and NumPy. No SAT solver, separate compiler, or manual entry of the recovered grids is required.
+
+1. Download the original `The_Drawer_Ledger.png` from the CTF.
+2. Install Python 3.10 or newer.
+3. Install the dependencies in your terminal:
+
+   ```sh
+   python -m pip install pillow numpy
+   ```
+
+   On systems where Python 3 is called `python3`, use that instead of `python`.
+
+4. Copy the code below into a file called `drawer_solve.py`.
+5. Put the original PNG in the same folder and run:
+
+   ```sh
+   python drawer_solve.py The_Drawer_Ledger.png
+   ```
+
+It will also save `revealed_ledger.png` in the current folder so that you can see the hidden instruction panel yourself.
+
+### Complete solver
+
+```python
+from collections import defaultdict
+from itertools import combinations, permutations
+from pathlib import Path
+import argparse
+import hashlib
+import hmac
+import json
+import struct
+
+import numpy as np
+from PIL import Image
+
+
+def compact(obj):
+    return json.dumps(obj, separators=(",", ":")).encode("ascii")
+
+
+def read_inks(path):
+    im = Image.open(path)
+    assert im.mode == "P" and im.size == (2304, 2304), "Need the original indexed PNG"
+    pixels = np.array(im)
+    palette = np.array(im.getpalette()).reshape(256, 3)
+    groups = defaultdict(list)
+    for entry, rgb in enumerate(palette):
+        groups[tuple(rgb)].append(entry)
+    assert len(groups) == 64 and all(len(g) == 4 for g in groups.values())
+
+    # Frequency-ranked aliases reveal the hidden instructions.
+    counts = np.bincount(pixels.ravel(), minlength=256)
+    ranks = np.zeros(256, dtype=np.uint8)
+    for g in groups.values():
+        for rank, entry in enumerate(sorted(g, key=lambda i: -counts[i])):
+            ranks[entry] = rank
+    Image.fromarray(ranks[pixels] * 85).save("revealed_ledger.png")
+
+    # Each 8x8 cell uses a single logical ink across its visible colours.
+    cells = pixels[624:2288, 320:1984].reshape(208, 8, 208, 8)
+    cells = cells.transpose(0, 2, 1, 3).reshape(208, 208, 64)
+    parent = list(range(256))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    # Repeated pixel indices in a cell only need to be joined once.
+    for cell in cells.reshape(-1, 64):
+        entries = np.unique(cell)
+        first = root(int(entries[0]))
+        for entry in entries[1:]:
+            parent[root(int(entry))] = first
+    components = sorted({root(i) for i in range(256)})
+    assert len(components) == 4
+    lut = np.array([components.index(root(i)) for i in range(256)])
+    assert all(len(set(lut[g])) == 4 for g in groups.values())
+    Y = lut[cells[:, :, 0]]
+    assert np.all(lut[cells] == Y[:, :, None])
+    return Y
+
+
+def decode_grid(Y):
+    P = np.array(list(permutations(range(4))))
+    anchor = np.array([
+        [hashlib.sha256(compact([i, j])).digest()[0] % 4 for j in range(16)]
+        for i in range(16)
+    ])
+    allowed = {
+        (i, j): P[:, P[:, anchor[i, j]]] == Y[i, j]
+        for i in range(16) for j in range(16)
+    }
+
+    # Propagate compatible row and column permutations in the anchor.
+    def propagate(domains):
+        while True:
+            changed = False
+            for i in range(16):
+                for j in range(16):
+                    ok = allowed[i, j][np.ix_(domains[i], domains[16+j])]
+                    r = domains[i][ok.any(axis=1)]
+                    c = domains[16+j][ok.any(axis=0)]
+                    if len(r) == 0 or len(c) == 0:
+                        return None
+                    if len(r) < len(domains[i]):
+                        domains[i] = r
+                        changed = True
+                    if len(c) < len(domains[16+j]):
+                        domains[16+j] = c
+                        changed = True
+            if not changed:
+                return domains
+
+    def search(domains):
+        domains = propagate(domains)
+        if domains is None:
+            return
+        pending = [i for i in range(32) if len(domains[i]) > 1]
+        if not pending:
+            yield domains
+            return
+        i = min(pending, key=lambda i: len(domains[i]))
+        for p in domains[i]:
+            nxt = domains.copy()
+            nxt[i] = np.array([p])
+            yield from search(nxt)
+
+    domains = [np.arange(24) for _ in range(32)]
+    domains[0] = np.array([0])  # R0 is the identity.
+    weights = np.array([64, 16, 4, 1])
+
+    for result in search(domains):
+        R = list(P[[x[0] for x in result[:16]]])
+        C = list(P[[x[0] for x in result[16:]]])
+
+        for i in range(16, 208):
+            candidates = [p for p in P if all(
+                p[C[j][j % 4]] == Y[i, j] for j in range(8))]
+            if len(candidates) != 1:
+                break
+            R.append(candidates[0])
+
+        for j in range(16, 208):
+            candidates = [p for p in P if all(
+                R[i][p[i % 4]] == Y[i, j] for i in range(8))]
+            if len(candidates) != 1:
+                break
+            C.append(candidates[0])
+
+        if len(R) != 208 or len(C) != 208:
+            continue
+        invR, invC = np.argsort(R, axis=1), np.argsort(C, axis=1)
+        X = invC[np.arange(208)[None, :], invR[np.arange(208)[:, None], Y]]
+        row_index = X[16:, 8:12]
+        col_index = X[8:12, 16:].T
+
+        for symbols, checks in [
+            (row_index, X[16:, 12:16]),
+            (col_index, X[12:16, 16:].T),
+        ]:
+            assert np.all(symbols.sum(axis=1) % 4 == checks[:, 0])
+            assert np.all(np.bitwise_xor.reduce(symbols, axis=1) == checks[:, 1])
+            assert np.all(checks[:, 2:] == [3, 2])
+
+        ri, ci = row_index @ weights, col_index @ weights
+        assert sorted(ri) == sorted(ci) == list(range(192))
+        inner = X[16:, 16:][np.ix_(np.argsort(ri), np.argsort(ci))]
+        payload = (inner.reshape(-1, 4) @ weights).astype(np.uint8).tobytes()
+        assert payload[:4] == b"DRWR"
+        n = int.from_bytes(payload[4:6], "big")
+        header = json.loads(payload[6:6+n])
+        records = list(struct.iter_unpack(">HHHHB", payload[6+n:6+n+256*9]))
+        return header, records
+
+    raise ValueError("No valid anchor solution")
+
+
+def solve_latin(records, z):
+    # Test the XOR-table structure: row and column labels are four-bit
+    # permutations, and each grid symbol is an unknown relabeling of XOR.
+    groups = np.array([(rec[0] >> (8 - 4*z)) & 15 for rec in records])
+    masks = np.array([rec[z+1] for rec in records])
+    # A nonzero bit function is balanced: 8 ones, with label 0 fixed at 0.
+    patterns = np.array([p for p in range(0, 65536, 2)
+                         if p.bit_count() == 8], dtype=np.uint16)
+    pop = np.array([i.bit_count() for i in range(65536)], dtype=np.uint8)
+    row_sig, col_sig = [], []
+    weights = (1 << np.arange(16)).astype(np.uint16)
+    for group in range(16):
+        cells = np.flatnonzero(groups == group)
+        assert len(cells) == 16
+        row_sig.append((((patterns[:, None] >> (cells // 16)) & 1)
+                        @ weights).astype(np.uint16))
+        col_sig.append((((patterns[:, None] >> (cells % 16)) & 1)
+                        @ weights).astype(np.uint16))
+
+    # A group must have exactly eight ones in the XOR of row and col bits.
+    # Use short batches to avoid building one huge 6435x6435 array.
+    valid = []
+    for start in range(0, len(patterns), 256):
+        stop = min(start + 256, len(patterns))
+        i, j = np.nonzero(pop[row_sig[0][start:stop, None] ^
+                              col_sig[0][None, :]] == 8)
+        i += start
+        for g in range(1, 16):
+            keep = pop[row_sig[g][i] ^ col_sig[g][j]] == 8
+            i, j = i[keep], j[keep]
+        valid.extend(zip(patterns[i].tolist(), patterns[j].tolist()))
+    print(f"Grid {z}: {len(valid)} balanced coordinate functions")
+
+    for basis in combinations(valid, 4):
+        rcode = [sum(((p >> i) & 1) << b for b, (p, q) in enumerate(basis))
+                 for i in range(16)]
+        ccode = [sum(((q >> j) & 1) << b for b, (p, q) in enumerate(basis))
+                 for j in range(16)]
+        if len(set(rcode)) != 16 or len(set(ccode)) != 16:
+            continue
+        possible = [65535] * 16
+        for k, m in enumerate(masks):
+            r, c = divmod(k, 16)
+            possible[rcode[r] ^ ccode[c]] &= int(m)
+        if any(m.bit_count() != 1 for m in possible):
+            continue
+        labels = [m.bit_length() - 1 for m in possible]
+        if len(set(labels)) != 16:
+            continue
+        grid = [[labels[rcode[r] ^ ccode[c]] for c in range(16)]
+                for r in range(16)]
+        # Check the original constraints, not just the faster model.
+        flat = np.array(grid).ravel()
+        assert all(len(set(flat[groups == g])) == 16 for g in range(16))
+        assert all(len(set(row)) == 16 for row in grid)
+        assert all(len(set(col)) == 16 for col in zip(*grid))
+        return grid
+    raise ValueError("No matching XOR-table structure")
+
+
+def choose_cells(header, records, grids):
+    options, costs, material = [], [], []
+    for k, (grp, mA, mB, mC, rel) in enumerate(records):
+        r, c = divmod(k, 16)
+        a, b, d = [grid[r][c] for grid in grids]
+        ga, gb, gc = (grp >> 8) & 15, (grp >> 4) & 15, grp & 15
+        assert (3*a + 5*b + 7*d + a*b + b*d + d*a) % 13 == rel
+        assert all(m >> v & 1 for m, v in [(mA, a), (mB, b), (mC, d)])
+        fields = [r, c, a, b, d, ga, gb, gc]
+        material.append(fields)
+        options.append(sum(1 << (16*j+v) for j, v in enumerate(fields)))
+        costs.append(((mA*131 + mB*137 + mC*149 + ga*73 + gb*193 + gc*211)
+                      ^ (r*257 + c*19 + a*37 + b*41 + d*43)) % 65521)
+
+    columns = [[k for k, mask in enumerate(options) if mask >> j & 1]
+               for j in range(128)]
+    full = (1 << 128) - 1
+    bound = header["minimum_cost"]
+    best, answer = bound + 1, None
+
+    def dfs(used, selected, total):
+        nonlocal best, answer
+        if total > bound:
+            return
+        if used == full:
+            if total < best:
+                best, answer = total, selected.copy()
+            return
+        remaining = full ^ used
+        candidates = None
+        while remaining:
+            lowest = remaining & -remaining
+            j = lowest.bit_length() - 1
+            remaining -= lowest
+            available = [k for k in columns[j] if not used & options[k]]
+            if not available:
+                return
+            if candidates is None or len(available) < len(candidates):
+                candidates = available
+            if len(candidates) == 1:
+                break
+        for k in sorted(candidates, key=lambda k: costs[k]):
+            dfs(used | options[k], selected + [k], total + costs[k])
+
+    dfs(0, [], 0)
+    assert answer is not None and best == bound
+    print("Selection cost:", best)
+    return [material[k] for k in sorted(answer)]
+
+
+def unseal(sealed, material):
+    key = hashlib.sha256(compact(material)).digest()
+    cipher = bytes.fromhex(sealed["ciphertext"])
+    stream = b"".join(hmac.new(key, i.to_bytes(4, "big"), hashlib.sha256).digest()
+                      for i in range((len(cipher)+31)//32))
+    plain = bytes(a ^ b for a, b in zip(cipher, stream))
+    assert hashlib.sha256(plain).hexdigest() == sealed["sha256"]
+    return plain
+
+
+def recover_coefficients(notebook):
+    views = []
+    x = np.arange(1024)
+    for view in notebook["views"]:
+        bits = np.unpackbits(np.frombuffer(bytes.fromhex(view["data"]),
+                                          dtype=np.uint8))
+        aligned = np.empty(1024, dtype=np.uint8)
+        aligned[(view["a"]*x + view["b"]) % 1024] = bits
+        views.append(aligned)
+    residual = (np.sum(views, axis=0) >= 2).astype(np.uint8)
+    coeffs = {}
+    # XOR over each subcube isolates the degree-d coefficient.
+    # Majority vote over the disjoint subcubes corrects the remaining errors.
+    for degree in range(4, -1, -1):
+        monomials = [m for m in range(1024) if m.bit_count() == degree]
+        for m in monomials:
+            parity = np.zeros(1024, dtype=np.uint8)
+            np.bitwise_xor.at(parity, x & ~m, residual)
+            coeffs[m] = int(parity.sum() > (1 << (9-degree)))
+        for m in monomials:
+            if coeffs[m]:
+                residual[(x & m) == m] ^= 1
+    assert residual.sum() == 28
+    print("Corrected truth-table entries:", int(residual.sum()))
+    return [[m, coeffs[m]] for m in sorted(coeffs)]
+
+
+def main(path):
+    Y = read_inks(path)
+    header, records = decode_grid(Y)
+    print("Decoded DRWR payload and verified all permutation checksums")
+    grids = [solve_latin(records, z) for z in range(3)]
+    for a, b in combinations(grids, 2):
+        assert len(set(zip(np.ravel(a), np.ravel(b)))) == 256
+    assert hashlib.sha256(compact(grids)).hexdigest() == header["grid_sha256"]
+    print("Grid SHA-256 verified")
+    selection = choose_cells(header, records, grids)
+    notebook = json.loads(unseal(header["sealed"], [*grids, selection]))
+    print("First envelope SHA-256 verified")
+    coefficients = recover_coefficients(notebook)
+    flag = unseal(notebook["sealed"], coefficients).decode("ascii")
+    print("Final SHA-256 verified")
+    print(flag)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("png", type=Path, help="Original The_Drawer_Ledger.png")
+    main(parser.parse_args().png)
+```
+
+### Expected output
+
+```
+Decoded DRWR payload and verified all permutation checksums
+Grid 0: 15 balanced coordinate functions
+Grid 1: 15 balanced coordinate functions
+Grid 2: 15 balanced coordinate functions
+Grid SHA-256 verified
+Selection cost: 467324
+First envelope SHA-256 verified
+Corrected truth-table entries: 28
+Final SHA-256 verified
+BYPASS_CTF{l457_5p00n_54v3d_c1v1l1z4710n}
+```
+
+## Flag
+
+```
+BYPASS_CTF{l457_5p00n_54v3d_c1v1l1z4710n}
+```
+
+The final flag was derived from the original image, not guessed. Both encrypted envelopes, the recovered grid hash, the rail checksums, the minimum cost, and the count of shared truth-table errors were verified.

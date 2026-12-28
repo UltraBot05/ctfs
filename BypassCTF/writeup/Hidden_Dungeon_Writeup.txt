@@ -1,0 +1,219 @@
+# The Hidden Dungeon - Writeup
+
+**CTF:** BYPASS CTF
+**Points:** 200
+**Author:** jasuskixd
+**Flag:** `BYPASS_CTF{aab9812637086383aa7f5dd8c363443a}`
+
+Given: a world seed, the version (Java 26.4), and a map fragment with the dungeon at its centre. Submit the dungeon's X and Z. Script: `Hidden Dungeon/locate.c`.
+
+Every "New challenge" makes a new seed and map. The values here are for seed `1915758981797387647`.
+
+## TL;DR
+
+1. The fragment is a Chunkbase seed map: Classic colours, Terrain on. The marker is a spider dungeon.
+2. Read it as a grid of biomes, one cell per 4 blocks.
+3. The image is mirrored on its diagonal, so X and Z are swapped.
+4. Search the seed for that biome pattern with cubiomes. One place matches 100%.
+5. Read the dungeon's coordinates from Chunkbase and submit: X `-49629`, Z `29407`.
+
+## 1. Reading the image
+
+The image is 460 x 760. Colour edges fall every 16 px, starting at x = 10 and y = 15.
+
+### Colours
+
+```text
+(32,32,112)    cold ocean
+(250,222,85)   beach
+(11,102,89)    taiga
+(0,0,255)      land below sea level, or river
+dark green     a biome cubiomes does not have, treated as any land
+```
+
+Why the shades vary: Terrain mode multiplies a colour towards black or blends it towards white. Match each cell to the palette colour whose dark-to-light line it sits on.
+
+### Scale
+
+```text
+16 px = 1 biome cell = 4 blocks
+```
+
+Why: Minecraft stores biomes in 4-block cells, and that is the smallest square in the image.
+
+### Marker offset
+
+```text
+(380 - 15) / 4 = 91 blocks down
+(230 - 10) / 4 = 55 blocks across
+```
+
+Why: the marker is at the image centre, pixel (230,380).
+
+## 2. The mirror
+
+```text
+image down   = world +X
+image across = world +Z
+```
+
+Why: searching the image as given found no match within 300,000 blocks. Chunkbase lights terrain from the top left, and so does this image. Of the turned and flipped versions, only the diagonal mirror keeps the light there.
+
+## 3. The search
+
+1. Sample the world every 8 cells. Skip points whose temperature and continentalness cannot be cold ocean.
+2. Check a few fixed offsets for the layout: ocean in one corner, land on the other sides.
+3. For the points left, try all 64 alignments and compare every cell. Stop early on a bad one.
+
+```text
+100.0%  X -49629  Z 29407
+ 96.8%  X -49633  Z 29407
+```
+
+## 4. Checks
+
+- All 1261 readable cells match. Moving by one cell drops the score.
+- Chunkbase shows `Dungeon (Spider)` at X -49629, Y -15, Z 29407.
+- The server accepted it.
+
+## Traps
+
+- **Bright blue is not only river.** With Terrain on, any land biome below sea level is drawn in river blue.
+- **Teal is taiga, not warm ocean.**
+- **High scores can be wrong.** Water fills most of the fragment, so unrelated coasts score over 90%. Look for about 100% that drops when shifted.
+- **cubiomes stops at 1.21.** The coast, beach and taiga still match 26.4. Only the new green biome is missing.
+
+## Reproduce
+
+Needs gcc with OpenMP and [cubiomes](https://github.com/Cubitect/cubiomes). From the `writeup` folder, with cubiomes in `cubiomes/`:
+
+```powershell
+gcc -O3 -march=native -fwrapv -fopenmp -o locate.exe "Hidden Dungeon/locate.c" cubiomes/generator.c cubiomes/layers.c cubiomes/biomenoise.c cubiomes/biomes.c cubiomes/noise.c -Icubiomes -lm
+```
+
+```powershell
+./locate.exe 1915758981797387647 60000
+```
+
+Takes about 10 seconds on 22 threads. The map is typed into `locate.c`. For another seed, replace the grid `T`, the marker offsets, and the `SEA` / `LAND` offsets.
+
+## Full solver
+
+```c
+// locate <seed> <radius in blocks>    needs cubiomes (github.com/Cubitect/cubiomes)
+#include "generator.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+// The map fragment, one letter per 16 px cell (4 blocks), grid starting at pixel (10,15).
+// C cold ocean, B beach, T taiga, R bright blue (any non-ocean biome below sea level),
+// M green biome cubiomes does not know (any land), X unreadable or under the marker.
+enum { ROWS = 46, COLS = 28 };
+static const char *T[ROWS] = {
+"CCCCCCCCCCCCCCCCCRBBBBBBBBBB",
+"CCCCCCCCCCCCCCCCRRRBBBBBBBBB",
+"CCCCCCCCCCCCCCCCRRRRRBBBBBBB",
+"CCCCCCCCCCCCCCCCCRRRBBBBBBBB",
+"CCCCCCCCCCCCCCCCCRRRRRBBBBBB",
+"CCCCCCCCCCCCCCCCCRRRRRBBBBRR",
+"CCCCCCCCCCCCCCCCCCRRRRRRRRRR",
+"CCCCCCCCCCCCCCCCCCRRRRRRRRRR",
+"CCCCCCCCCCCCCCCCCCRRRRRRRRRR",
+"CCCCCCCCCCCCCCCCCCCRRRRRRRRR",
+"CCCCCCCCCCCCCCCCCCCCRRRRRRRR",
+"CCCCCCCCCCCCCCCCCCCCRCCRRRRR",
+"CCCCCCCCCCCCCCCCCCCCCCCRRRRT",
+"CCCCCCCCCCCCCCCCCCCCCCRRRRTT",
+"CCCCCCCCCCCCCCCCCCCCCRRRRRTT",
+"CCCCCCCCCCCCCCCCCCCCRRRRRRTT",
+"CCCCCCCCCCCCCCCCCCRCRRRRRTTT",
+"CCCCCCCCCCCCCCCCRRRRRRRRTTTT",
+"CCCCCCCCCRRCCCRRRRRRRRRRTTTT",
+"CCCCCCCCCRRCCCRRRRRRRRRRTTRT",
+"CCCCCCCCRRRRRRRRRRRRRRRRRRRR",
+"CCCCCRRRRRRRXXXRRRRRRRRRRRRR",
+"CCCCCRRRRRRRXXXRRRRRRRRRRRRR",
+"CCCCRRRRRRRRXXXRRRRRRRRRRRRR",
+"CCCRRRRRRRRRRRRRRRRRRRRTTTTT",
+"CCCCRRRRRRRRRRRRRRRRTTTTTTTT",
+"CCCCRRRRRRRRRRRRRRRRRTTTTTTT",
+"CCCRRRRRRRRRRRRRRRRRRRTTTTTT",
+"CCRRRRRRRRRRRRRRRRRRRRTTTTTT",
+"CRRRRRRRRRRRRRRRRRRRRTTTTTTM",
+"CRRRRRRRRRRRRRRRRRRRRTXXTTTM",
+"RRRRRRRRRRRRRRRRRRRRRRXTTTTM",
+"RRRRRRRRRRRRRRRRRRRRRRRXXTMX",
+"RRRRRRRRRRRRRRRRRRRRRRRXTMMM",
+"RRRRRRRRRRRRRRRRRRRRRRRRMMMM",
+"RRRRRRRRRRRRRRRRRRRRRRRTMMMM",
+"RRRRRRRRRRRRRRRRRRRRRRRTXMXX",
+"RRRRRRRRRRRRRRRRRRRRRRRXXXXX",
+"RRRRRRRRRRRRRRRRRRRRTTTTMXXM",
+"RRRRRRRRRRRRRRRRRRRTTTTTMXXM",
+"RRRRRRRRRRRRRRRRRRRRTTTXXXXM",
+"RRRRRRRRRRRRRRRRRRRRRRRXXXXM",
+"RRRRRRRRRRRRRRRRRRRRRRRXXRRM",
+"RRRRRRRRRRRRRRRRRRRRRRRRRRRM",
+"RRRRRRRRRRRRRCRRRRRRRRRRRCCR",
+"RRRRRRRRRRRRRCCRRRRRRRRCCCCC"
+};
+
+static int ok(char t, int b) {
+    switch (t) {
+        case 'C': return b == cold_ocean;
+        case 'B': return b == beach;
+        case 'T': return b == taiga;
+        case 'R': return !isOceanic(b);
+        case 'M': return !isOceanic(b) && b != river && b != beach;
+    }
+    return 1;
+}
+
+// The image is mirrored on its diagonal: image row -> world X, image column -> world Z.
+static int at(const Generator *g, int x, int z, int row, int col) {
+    return getBiomeAt(g, 4, x + row, 16, z + col);
+}
+
+// Offsets {row,col} from a sample inside the ocean corner. True for every one of the 64 alignments.
+static const int SEA[][2]  = {{0,0},{4,4},{0,4},{-4,0},{-4,4},{0,-4}};
+static const int LAND[][2] = {{16,4},{-4,16},{16,16},{20,12},{24,16},{28,0},{28,8},{32,0}};
+#define LEN(a) (int)(sizeof(a) / sizeof(*(a)))
+
+static int layout(const Generator *g, int x, int z) {
+    double t = sampleDoublePerlin(&g->bn.climate[NP_TEMPERATURE], x, 0, z);
+    double c = sampleDoublePerlin(&g->bn.climate[NP_CONTINENTALNESS], x, 0, z);
+    if (t < -0.50 || t > -0.10 || c < -0.52 || c > -0.12) return 0;   // cheap test before full biomes
+    for (int i = 0; i < LEN(SEA); i++)  if (at(g, x, z, SEA[i][0], SEA[i][1]) != cold_ocean) return 0;
+    for (int i = 0; i < LEN(LAND); i++) if (isOceanic(at(g, x, z, LAND[i][0], LAND[i][1]))) return 0;
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) return fprintf(stderr, "usage: locate <seed> <radius>\n"), 1;
+    int64_t seed = strtoll(argv[1], 0, 10);
+    int R = atoi(argv[2]) / 4, order[ROWS*COLS], n = 0;
+    for (int k = 0; k < ROWS*COLS; k++) {           // visit cells scattered, so a wrong spot fails early
+        int j = k * 577 % (ROWS*COLS);
+        if (T[j/COLS][j%COLS] != 'X') order[n++] = j;
+    }
+    #pragma omp parallel
+    {
+        Generator g;
+        setupGenerator(&g, MC_1_21, 0);
+        applySeed(&g, DIM_OVERWORLD, (uint64_t)seed);
+        #pragma omp for schedule(dynamic, 4)
+        for (int x = -R; x < R; x += 8) for (int z = -R; z < R; z += 8) {
+            if (!layout(&g, x, z)) continue;
+            for (int a = 0; a < 8; a++) for (int b = 0; b < 8; b++) {
+                int x0 = x - 4 - a, z0 = z - 4 - b, bad = 0, k;
+                for (k = 0; k < n && bad <= 4 + k * 0.05; k++)
+                    bad += !ok(T[order[k]/COLS][order[k]%COLS], at(&g, x0, z0, order[k]/COLS, order[k]%COLS));
+                // marker is at pixel (230,380): (380-15)/4 = 91 blocks down, (230-10)/4 = 55 across
+                if (k == n)
+                    #pragma omp critical
+                    printf("%.1f%%  X %d  Z %d\n", 100.0 * (n - bad) / n, x0*4 + 91, z0*4 + 55);
+            }
+        }
+    }
+}
+```

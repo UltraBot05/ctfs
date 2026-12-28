@@ -1,0 +1,29 @@
+Challenge: Greedy Admins?
+Points: 150
+Author: Jack Sparrow
+
+Flag: BYPASS_CTF{make.me.richh@fam}
+
+Summary
+-------
+The challenge offers hints and the flag for money, but no payment is
+needed. The flag comes from the UPI ID inside the QR code.
+
+Steps
+-----
+1. The given image (send_money_get_flag.jpeg) has a QR code with light
+   modules on a dark background.
+2. Convert to grayscale, crop to the QR area, invert it, add a border,
+   and decode (OpenCV QRCodeDetector):
+
+   upi://pay?pa=singh.make.me.richh@fam
+
+3. Apply the riddle:
+   - "Carried away": use the value carried by the QR code.
+   - "Handed down from his family": the surname "singh" is to be removed.
+   - "The road that starts where the name ends": keep "@fam".
+   - The dot joining "singh" to the rest is removed with the surname.
+
+4. Wrap the result in the flag format:
+
+   BYPASS_CTF{make.me.richh@fam}

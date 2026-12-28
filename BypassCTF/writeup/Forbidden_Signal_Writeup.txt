@@ -1,0 +1,159 @@
+# Forbidden Signal - Writeup
+
+**CTF:** BYPASS CTF
+**Category:** Cryptography
+**Points:** 150
+**Author:** Jack Sparrow
+**Flag:** `BYPASS_CTF{053407e2800721e405e47803e978b8a6}`
+
+Given: `transmissions.json`. Script: `Forbidden Signal/forge.py`.
+
+## TL;DR
+
+1. Two AES-GCM messages use the same nonce, so their tags use the same mask.
+2. XOR the tags. The mask cancels and leaves one equation in the authentication key H.
+3. Solve for H, get the mask, and compute the tag for the target. The AES key is not needed.
+
+## 1. The data
+
+```text
+ct1, ct2      one 16-byte block each, no AAD
+tag1, tag2    their tags, same nonce
+target_aad    "checkpoint-clear-signal" (23 bytes)
+target_ct     48 bytes
+```
+
+The flag is the tag for `target_aad` / `target_ct`.
+
+## 2. The attack
+
+All arithmetic is in GF(2^128), where adding is XOR.
+
+### GCM tag
+
+```text
+tag = GHASH(H, aad, ct) XOR S
+H = AES(key, 0)        S = AES(key, nonce || 00000001)
+```
+
+Why it breaks: S depends only on the key and nonce. Same nonce means same S.
+
+### Tags of the two logs
+
+```text
+T1 = C1*H^2 + L*H + S
+T2 = C2*H^2 + L*H + S
+```
+
+Why: with one ciphertext block and no AAD, GHASH has two terms, the block and the length block L. Both messages have the same length, so L is the same.
+
+### Recovering H
+
+```text
+T1 + T2 = (C1 + C2) * H^2
+H = sqrt( (T1 + T2) / (C1 + C2) )
+```
+
+Why there is one answer: every element of GF(2^128) has exactly one square root, `x^(2^127)`. The inverse is `x^(2^128 - 2)`.
+
+```text
+H = e2032769e3f7a4366054554d6d02e010
+```
+
+### Recovering S
+
+```text
+S = T1 + GHASH(H, "", C1) = 16c50c5ddd77686e7710f2d7c3f07bf1
+```
+
+### Forging the tag
+
+```text
+tag = GHASH(H, target_aad, target_ct) + S
+    = 053407e2800721e405e47803e978b8a6
+```
+
+Why: H and S are all that a tag needs, so any message can be signed under this nonce.
+
+## 3. Checks
+
+- The GHASH code passes a known test vector.
+- With random keys, the same code forged 20 of 20 tags that match real AES-GCM.
+- The handout has nothing to check this exact tag against. H is unique, so there is no other candidate.
+
+## Traps
+
+- **Bit order:** GCM puts the lowest power of x in the leftmost bit. The number 1 is `0x80000...0` and the reduction constant is `0xE1` in the top byte.
+- **Padding:** pad the AAD and the ciphertext to 16 bytes separately. The length block uses the real lengths in bits.
+
+## Reproduce
+
+Needs only Python 3. From the `writeup` folder:
+
+```powershell
+python -I "Forbidden Signal/forge.py" "../chall/Cryptography/Forbidden Signal/transmissions.json"
+```
+
+The test against real AES-GCM runs only if the `cryptography` package is installed.
+
+## Full solver
+
+```python
+# python -I forge.py <transmissions.json>   (standard library only)
+import sys, json, os
+
+R = 0xe1 << 120                      # GCM reduction constant, x^128 + x^7 + x^2 + x + 1
+
+def mul(x, y):                       # multiply in GF(2^128), GCM bit order
+    z = 0
+    for i in range(127, -1, -1):
+        if x >> i & 1: z ^= y
+        y = y >> 1 ^ (R if y & 1 else 0)
+    return z
+
+def power(x, n):
+    r = 1 << 127                     # the element 1 in GCM bit order
+    while n:
+        if n & 1: r = mul(r, x)
+        x = mul(x, x); n >>= 1
+    return r
+
+def num(b): return int.from_bytes(b, 'big')
+
+def ghash(h, aad, ct):
+    pad = lambda b: b + bytes(-len(b) % 16)
+    data = pad(aad) + pad(ct) + (8*len(aad)).to_bytes(8, 'big') + (8*len(ct)).to_bytes(8, 'big')
+    y = 0
+    for i in range(0, len(data), 16): y = mul(y ^ num(data[i:i+16]), h)
+    return y
+
+def forge(c1, t1, c2, t2, aad, ct):  # c1, c2: one block each, no AAD, same nonce
+    inverse = power(num(c1) ^ num(c2), 2**128 - 2)
+    h = power(mul(num(t1) ^ num(t2), inverse), 2**127)      # square root
+    s = num(t1) ^ ghash(h, b'', c1)
+    assert s == num(t2) ^ ghash(h, b'', c2)
+    return h, s, (s ^ ghash(h, aad, ct)).to_bytes(16, 'big')
+
+# known GHASH test vector
+hx = bytes.fromhex
+assert ghash(num(hx('66e94bd4ef8a2c3b884cfa59ca342b2e')), b'', hx('0388dace60b6a392f328c2b971b2fe78')) == num(hx('f38cbb1ad69223dcc3457ae5b6b0f885'))
+
+# optional: forge against real AES-GCM with random keys
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    print('cryptography not installed, live test skipped')
+else:
+    for _ in range(20):
+        g, n = AESGCM(os.urandom(16)), os.urandom(12)
+        def seal(p, a): r = g.encrypt(n, p, a); return r[:-16], r[-16:]
+        (c1, t1), (c2, t2), (c, t) = seal(os.urandom(16), b''), seal(os.urandom(16), b''), seal(os.urandom(48), b'some aad')
+        assert forge(c1, t1, c2, t2, b'some aad', c)[2] == t
+    print('20 forgeries match real AES-GCM')
+
+j = {k: hx(v) for k, v in json.load(open(sys.argv[1])).items()}
+assert not j['aad1'] and not j['aad2'] and len(j['ct1']) == len(j['ct2']) == 16
+h, s, tag = forge(j['ct1'], j['tag1'], j['ct2'], j['tag2'], j['target_aad'], j['target_ct'])
+print('H   %032x\nS   %032x' % (h, s))
+print('BYPASS_CTF{%s}' % tag.hex())
+```

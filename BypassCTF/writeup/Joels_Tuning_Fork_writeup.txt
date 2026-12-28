@@ -1,0 +1,249 @@
+# Joel's Tuning Fork — CTF Writeup
+
+**Category:** Forensics / DSP / Crypto chain
+**Points:** 100
+**Author:** jasuskixd
+**Flag:** `BYPASS_CTF{qu137_57r1n95_571ll_51n9}`
+
+> Theme spoiler: the leetspeak reads *"quiet strings still sing"* — a nod to the
+> tuning fork. The "music" you hear is a decoy; the message is hidden in the file.
+
+---
+
+## 0. TL;DR (the whole thing in 6 lines)
+
+1. The `.wav` is 397 KB but only ~26 KB is real audio. The rest is a **hidden custom
+   RIFF chunk** called `qCFG` containing a big JSON blob.
+2. That JSON describes **6 DSP "bursts"**. Demodulate them → 96 hex characters = a **token**.
+3. The token is the **decryption key** for page 1 of a 19-page **"sealed notebook"**.
+4. Each page is encrypted: `zlib( body XOR HMAC_SHA256_keystream )`. The key for page `n`
+   is derived from the **answer to page `n-1`**.
+5. Each page (1–18) is its **own mini signal/crypto puzzle**. Solve it → get its
+   "canonical answer" → that unlocks the next page.
+6. Page 19 decrypts to the **flag**.
+
+Everything below is reproducible with Python 3 + `numpy`, `scipy` (optional),
+`pycryptodome` (optional — stdlib `hashlib`/`hmac`/`zlib` are enough).
+
+---
+
+## 1. First look: the file lies about its size
+
+```python
+import wave
+w = wave.open("Joels_Tuning_Fork.wav")
+print(w.getnchannels(), w.getframerate(), w.getnframes())
+# -> mono, 16000 Hz, 13104 frames  == 0.82 seconds of audio == ~26 KB
+```
+
+But the file on disk is **397,358 bytes**. That gap is the whole challenge.
+
+`wave.open` stops reading at the standard `data` chunk, so it never shows you the
+extra data. **Walk the RIFF chunks yourself:**
+
+```python
+import struct
+data = open("Joels_Tuning_Fork.wav","rb").read()
+i = 12                                   # skip "RIFF" + size + "WAVE"
+while i < len(data)-8:
+    cid = data[i:i+4]
+    sz  = struct.unpack('<I', data[i+4:i+8])[0]
+    print(cid, "size", sz)
+    i += 8 + sz + (sz & 1)               # chunks are word-aligned
+```
+
+Output:
+```
+b'fmt '  size 16
+b'data'  size 26208
+b'qCFG'  size 371097     <-- hidden payload
+```
+
+Extract the `qCFG` bytes → it's **JSON**.
+
+> **Lesson:** when a media file's size is much bigger than its content, walk the
+> container's chunk list manually. Stego tools and `grep` won't find this.
+
+---
+
+## 2. What the JSON tells us
+
+The `qCFG` JSON has these keys:
+
+- `calibration` — the first 32 audio frames are a filter test (an impulse).
+- `bursts` — 6 modulated segments carrying nibbles (4-bit values).
+- `symbols`, `templates` — how each burst encodes values.
+- `token` — "Lowercase hex of all data bytes in burst order."
+- `notebook` — the 19-page encrypted chain (the real prize).
+
+### 2a. Recover the audio filter (calibration)
+
+The audio was passed through a small fixed filter `h`. The calibration says:
+*"first 32 frames contain a single impulse of amplitude 100 at frame 0."*
+
+So the filter is just the recorded response divided by 100:
+
+```python
+import numpy as np
+y = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float)
+h = y[0:5] / 100.0          # -> [4, 0, -1, 0, 2]   (5 taps)
+```
+
+The filter is `y[t] = 4*x[t] - x[t-2] + 2*x[t-4]`. To get the clean source `x` back
+(deconvolve), invert it:
+
+```
+x[t] = ( y[t] + x[t-2] - 2*x[t-4] ) / 4      # history resets to 0 at each burst
+```
+
+(This inverse is numerically stable, so rounding noise doesn't blow up.)
+
+### 2b. Demodulate the 6 bursts
+
+Each burst uses a different modulation scheme. The JSON gives the exact formulas
+(`t = sample_index / symbol_samples`, amplitude factor 1200):
+
+| burst | mode       | formula (per symbol value `k`, 0–15)                              |
+|-------|------------|------------------------------------------------------------------|
+| 0 | two-tone  | `(sin(2π(3+k//4)t) + cos(2π(8+k%4)t)) / 2`                            |
+| 1 | phase     | `cos(2π·5·t + π·k/8)`                                                 |
+| 2 | chirp     | `sin(2π(2t + (k+2)t²/2))`                                             |
+| 3 | position  | `1 if floor(16t)==k else -0.15`                                      |
+| 4 | amplitude | `(k-7.5)/8 · sin(2π·4·t)`                                            |
+| 5 | parallel  | `Σ_j ((1 if bit j of k else -1)·sin(2π(j+2)t)) / 4`                  |
+
+For each symbol: deconvolve the burst, then pick the `k` (0–15) that **minimises the
+squared error** vs `1200·template_k`.
+
+> Gotcha: for the **amplitude** mode, don't use normalised correlation — the value
+> lives in the *magnitude/sign*, so least-squares residual is the right metric.
+
+### 2c. Undo the per-burst scramble (affine mapping)
+
+Each burst scrambles its labels with `k = (a·x + b) mod 16` (with `a` odd). The JSON
+prints the first **3 original values** (`known_prefix = [1, 4, 10]`). You detect the
+`k` for those 3 symbols, then solve for `a, b`:
+
+```python
+for a in range(1,16,2):
+    for b in range(16):
+        if all((a*kp[j]+b)%16 == detected_k[j] for j in range(3)):
+            # unique (a,b)
+ainv = pow(a, -1, 16)
+x = (ainv * (k - b)) % 16     # recover each original nibble
+```
+
+The first 3 symbols are the known prefix; the remaining **16 per burst** are data.
+6 bursts × 16 nibbles = 96 nibbles → pack high-nibble-first → **the token**:
+
+```
+320f4b276528613953d8a6f4e8dd1b69a866d29fc01c840e24f1b6bacaeefd10cf3a8e4231bdbe262bddca1a0f8779b3
+```
+
+---
+
+## 3. The sealed notebook (the 19-page chain)
+
+The `notebook` has a `salt`, a `rule`, and 19 encrypted `pages`. The rule:
+
+> For record `n` (1-based): `key = SHA256(prev_answer_utf8 || salt_bytes)`.
+> Keystream = `HMAC_SHA256(key, uint16be(n) || uint32be(counter))` for counter 0,1,2…
+> XOR it against the base64-decoded body, then zlib-inflate and check the SHA256.
+> First `prev_answer` = the token. Later `prev_answer` = the exact canonical answer
+> of the previous page. Last plaintext = the flag.
+
+The decryptor ("oracle") is tiny:
+
+```python
+import hashlib, hmac, zlib, base64, struct
+def unlock(n, prev_answer, page):
+    key  = hashlib.sha256(prev_answer.encode() + bytes.fromhex(SALT)).digest()
+    body = base64.b64decode(page['body'])
+    ks = b''; c = 0
+    while len(ks) < len(body):
+        ks += hmac.new(key, struct.pack('>HI', n, c), hashlib.sha256).digest(); c += 1
+    pt = zlib.decompress(bytes(a^b for a,b in zip(body, ks)))
+    assert hashlib.sha256(pt).hexdigest() == page['sha256']
+    return pt            # the next puzzle (or, for n=19, the flag)
+```
+
+Because each key depends on the previous answer, **you cannot skip or brute-force** —
+you must actually solve each puzzle. Each page is a JSON with a `description`
+(the rules + the exact "Canonical answer" format) and `evidence` (the data).
+
+---
+
+## 4. The 18 puzzles (what each one is and the trick)
+
+Every page self-validates (a CRC32 or SHA256 of its own answer), so you always know
+when you've got it right *before* trying the next page.
+
+| # | Theme | The trick |
+|---|-------|-----------|
+| **1** | Spread-spectrum radio | Two overlapping DSSS frames. Pilot gives chip timing (base=3, +1 every 19th chip). Despread with each candidate 31-chip code until the sync bits match, Hamming(7,4)-correct the payload, keep the frame whose last 4 bytes = CRC32 of the first 32. |
+| **2** | FIR filter + ring buffer | Solve a 9-tap integer filter (newest coeff = 1) from calibration trials, ignoring 9 faulty ones (RANSAC). Then de-rotate a circular recording and invert the filter; validate by CRC32. |
+| **3** | DTMF / dual-tone | Training plays 32 known symbols → measure each tone pair by FFT. A sample-clock factor (640/624 = 1.02564) maps observed Hz → nominal Hz. Decode the main recording (short/long symbol timing) and check base-32 CRC. |
+| **4** | Hamming + serializer | A serializer permutes the 7 bits and flips some (polarity). Recover permutation + polarity per bit from noisy calibration (majority vote), undo, Hamming-correct, CRC32. |
+| **5** | Linear model | `out = intercept + Σ cᵢ·fᵢ + c·(fₚ·f_q)` with integer coeffs and 14 bad rows. Try all 15 feature pairs × RANSAC; the right model fits exactly 30/44 rows. |
+| **6** | Convolutional code | Recover 3 output masks + polarities from calibration, then **Viterbi** maximum-likelihood decode the bit stream (16 states, 4-bit memory). CRC32. |
+| **7** | Affine over F257 | `y = A·x + b mod 257` (6×6), 5 single-cell errors. Solve each output coordinate by RANSAC, invert the matrix, decode the target. SHA256. |
+| **8** | Circular convolution over F257 | Recover the 17-tap kernel from one probe (linear solve), verify on all, then deconvolve the target. SHA256. |
+| **9** | Substitution + permutation | Each 7-symbol block: substitute (bijection) then reorder (fixed permutation). Learn both from probe pairs by finding the consistent column mapping; strip `A` padding. |
+| **10** | 32-bit bit permutation + XOR | Per output bit: find which input bit + mask bit matches across probes (9 single-bit errors). Invert, read little-endian ASCII. |
+| **11** | 8-lane transpose + XOR | Each output column = a fixed byte position XOR a mask (4 damaged cals, majority vote). Reassemble, verify SHA256, take 48 bytes at offset 256. |
+| **12** | Permuted base32 | Infer the 32-char alphabet from calibration, keep only CRC32-valid records, join in order, decode, SHA256, 48 bytes @ 256. |
+| **13** | Differential QPSK | A symbol = a quarter-turn phase *increment*; the mapping is a permutation learned from a pilot. Measure phase diffs per 48-sample block, map to dibits, build ASCII. SHA256. |
+| **14** | Chirp modem | 32 symbols = 32 distinct integer chirp slopes. Correlate each 89-sample block against candidate chirps; learn the codebook from the alphabet-ordered pilot, decode. SHA256. |
+| **15** | Fragment carving | Headers come in two revisions (LE vs BE). De-whiten (XOR), RLE-expand, XOR-delta-decode, keep CRC-valid blocks. Chain them: each block's `parent_tag` = low byte of the previous block's CRC32. 29 blocks, confirmed by terminal CRC + archive SHA256. |
+| **16** | Canonical Huffman | 4 unknown code lengths (perm of {4,5,6,7}). Bits are split into 4 lanes (position mod 4) and two bit-bursts were flipped. Brute-force the permutation × both burst positions/lengths; the right combo decodes to a CRC32-valid 86-char message. |
+| **17** | Reed-Solomon stripes over F257 | 8 groups × 12 shards, degree-7 polynomials, 2 corrupt shards per group. Find the bad pair (the one consistent across all 20 columns), interpolate coefficients, parse frames (index/len/chars/CRC32), order by index. Answer = text + sorted bad shard IDs (base names, no `shards/` or `.bin`). |
+| **18** | PPM "film" | 400×3 image; red channel = 16 nibble prototypes (from calibration), green/blue are constant references. Undo each row's recorded cyclic left-shift, map red→nibble, read high-nibble-first, verify SHA256, 48 bytes @ 256. |
+
+Format gotchas that cost a retry (the puzzle text is picky):
+- **Page 4:** indices/polarity are in the *actual output-bit order*, not the exported plane order (the plane tags were only for decoding).
+- **Page 17:** shard IDs are the bare base name (`24VLZKY8J`), not the file path.
+
+When a format is ambiguous, the cheap move is to **brute-force the format against the
+`unlock` oracle** — the next page only decrypts if the string is byte-exact.
+
+---
+
+## 5. Page 19 → the flag
+
+Feed page 18's answer in as the key for page 19:
+
+```python
+unlock(19, answer_18, pages[18])
+# b'BYPASS_CTF{qu137_57r1n95_571ll_51n9}'
+```
+
+```
+BYPASS_CTF{qu137_57r1n95_571ll_51n9}
+```
+
+---
+
+## 6. How to reproduce from scratch
+
+1. Extract the `qCFG` chunk from the WAV (section 1) → `qcfg.bin` (it's JSON).
+2. Build the `unlock(n, prev, page)` oracle from `notebook.salt` (section 3).
+3. Demodulate the 6 bursts → 96-hex token (section 2) — this is the key to page 1.
+4. For each page 1→18: `unlock` it, read its `description` for the exact canonical
+   answer format, solve the puzzle, confirm with its built-in CRC/SHA, save the
+   answer (keep an `answers.json` so you can resume), use it to unlock the next.
+5. `unlock(19, answer_18)` prints the flag.
+
+Keep a running `answers.json` — with 18 puzzles you'll want to resume without redoing
+earlier stages.
+
+---
+
+## 7. Why this challenge is neat
+
+It's a **"signals sampler platter."** One tiny 0.8-second WAV secretly contains a
+guided tour of real DSP and coding theory: spread spectrum, FIR filters, DTMF,
+Hamming, convolutional/Viterbi, finite-field linear algebra, Reed-Solomon, Huffman,
+QPSK, chirps, and file-carving — all chained by a crypto ratchet so you can't shortcut.
+Every stage hands you a self-check (CRC/SHA), so it's long but never guessy.
+
+*"Quiet strings still sing."*

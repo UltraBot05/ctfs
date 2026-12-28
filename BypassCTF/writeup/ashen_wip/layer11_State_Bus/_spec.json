@@ -1,0 +1,4 @@
+{
+ "record": "State Bus",
+ "specification": "Each row lists state,input,output,next-state. Every state has a distinct input-to-output bijection. Target input began at state zero.\n\nCanonical answer: input symbols with no separators."
+}

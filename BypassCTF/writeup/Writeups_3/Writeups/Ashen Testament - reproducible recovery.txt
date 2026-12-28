@@ -1,0 +1,59 @@
+ASHEN TESTAMENT — BYPASS CTF
+===========================
+
+Flag
+----
+BYPASS_CTF{ashen_testament_f2bb92ca22d2d6683f745cf3da6b7e86}
+
+Input
+-----
+Ashen_Testament.img
+Size: 2,319,360 bytes
+SHA-256: 230a93418c5a1c12889c1f7135a2688a4831a8ea935a435fc5baded7737be306
+
+Reproduce
+---------
+Keep ashen_solver.py and .ashen_placement.cjs beside Ashen_Testament.img.
+The solver uses Python 3, NumPy, SciPy, SymPy, Pillow, z3-solver and Node.js.
+Install the Python dependencies if needed:
+
+    python -m pip install numpy scipy sympy pillow z3-solver
+
+Make sure node is on PATH, then run:
+
+    python ashen_solver.py
+
+The solver prints the recovered puzzle names as it progresses and finally prints
+the flag above. Some optimization and reconstruction rounds take time.
+The solver reads the supplied image and does not modify it.
+
+How the image is recovered
+--------------------------
+1. Split the image into 512-byte sectors. The ASHN2 header describes CLK2,
+   HIX2, PLF2 and PLX4 records and identifies the terminal history digest.
+2. Infer each medium's clock offset from the modal CLK2 local-reference
+   difference. For each HIX2 candidate, find nearby PLF2 fragments, test
+   both media orders, XOR with the previous digest and verify SHA-256.
+   Walk the authenticated history backwards from the terminal digest.
+3. Extract D records from the recovered history and decompress their
+   concatenation with zlib. This yields the initial round key.
+4. Reassemble PLX4 fragments by stream and part number after checking their
+   CRC32. For each numbered stream, XOR with SHAKE-256 of the ASCII prefix
+   AT, the big-endian 32-bit stream number, and the previous answer string.
+5. Decompress the result. For streams 1–54 the PLR4 container supplies two
+   puzzle records and their data. Solve both, using the record-specific
+   functions in ashen_solver.py, and join their canonical answers in record
+   order with a newline. That string unlocks the next stream.
+6. Stream 55 decompresses directly to the flag. It has no PLR4 header.
+
+Verification
+------------
+The solver verifies many embedded CRC32 and SHA-256 checks, the sector
+history digests and transport CRCs. Successful decompression and parsing
+of the next stream also verifies the preceding round's canonical answers.
+For example, Reversible Loom's reported rotation must be 8, the inverse
+of the 39-position rotation used by the calibration search on its 47-bit
+rows. The corrected answer unlocks stream 6.
+
+The final flag was recovered by decrypting and decompressing stream 55
+with the answers to stream 54. No online submission was made.

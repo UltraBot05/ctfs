@@ -1,0 +1,332 @@
+# Residual Signal - Writeup
+
+**Author:** devjr  
+**Points:** 250  
+**Category:** Miscellaneous / Steganography  
+**Description:** Scroll UP/DOWN
+
+## 1. Finding the challenge file
+
+This challenge had no downloadable attachment, link, or additional hint. The
+entire description was just "Scroll UP/DOWN".
+
+Initially, the challenge page looked completely normal. Inspecting the
+CTFd modal, API responses, background music and submission sounds did not
+reveal the flag. The important distinction was that the challenge page
+and the event homepage were separate pages.
+
+The event homepage at https://bypassctf.isdf.tech/ had a custom vertical
+scrollbar. Looking at its source revealed two additional assets:
+
+- `/art/rail.css`
+- `/event-2612/rail.js`
+
+Instead of looking for flag strings in JavaScript, I opened the actual
+stylesheet. The relevant rule was:
+
+```css
+#rail::after,#rail::before{
+    content:"";
+    position:absolute;
+    inset:0;
+    pointer-events:none;
+    background:url(/art/streak.png) center/100% 100% no-repeat
+}
+
+#rail::after{
+    clip-path:inset(0 0 calc(100% - var(--fill,0%)) 0)
+}
+```
+
+The JavaScript simply calculates page scroll progress and updates the
+`--fill` variable. Therefore, the scrollbar progressively reveals a
+background image as the user scrolls.
+
+The real challenge file was the scrollbar texture:
+
+```text
+https://bypassctf.isdf.tech/art/streak.png
+```
+
+The image was a 32 x 8192 RGBA PNG, compressed visually into an
+18-pixel-wide scrollbar. Downloading it directly preserves its original
+resolution and metadata. A screenshot would destroy the hidden data.
+
+## 2. Read the image metadata
+
+Opening the PNG with Pillow exposed a text metadata field called
+`Description`.
+
+```python
+from PIL import Image
+
+im = Image.open("streak.png")
+print(im.size)
+print(im.info["Description"])
+```
+
+The result included this message:
+
+```text
+QZ 26 / mortuary ledger
+Only the first 128 floors kept the old watch.
+Start northwest. Every sunrise, west to east. Descend one floor.
+Even the invisible stand roll call.
+Of red, green and blue, the shortest wavelength speaks.
+Only the two lightest weights on its eight-place scale survive.
+Four in a file. Weights fall with every step. First to last, 64 to 1.
+The gate reads FEDRA. The rest is in the ledger.
+```
+
+This is a set of instructions disguised as a story:
+
+| Hint | Meaning |
+|---|---|
+| First 128 floors | Rows 0 through 127 |
+| Start northwest | Start at the top-left pixel |
+| West to east | Read left to right, row by row |
+| Even the invisible | Include transparent pixels |
+| Shortest wavelength | Blue channel |
+| Two lightest weights | Lowest two bits of each byte |
+| Four in a file | Four 2-bit symbols make one byte |
+| 64 to 1 | Most significant pair first |
+
+In Python, extract the lowest two bits of a blue channel value using
+`blue & 3`. For every group of four symbols a,b,c,d, recover one byte:
+
+```python
+value = (a << 6) | (b << 4) | (c << 2) | d
+```
+
+The first 128 rows contain 128 x 32 = 4096 pixels, so this stage
+recovers 1024 bytes.
+
+The decoded ledger starts with `FEDRA / QZ 26 / 03:17`, proving that the
+interpretation is correct.
+
+## 3. Decode the second layer
+
+The ledger tells us to continue from row 128, but the pixel reading
+order changes:
+
+```text
+At the start of EACH floor, add every opacity reading on that floor.
+The remainder after full laps of 32 is the sentry's first post.
+West is zero. Walk east on even floors, west on odd ones.
+Wrap at the walls. Visit each post once.
+
+The same four march together. Same weights. Same two lightest marks.
+But the lamps now take turns, one per post.
+RED   GREEN   BLUE   RED   GREEN   BLUE   ...
+Start at RED on the first post below the ledger. Never reset the cycle.
+
+The receiver remembers the last WIRE octet, even across floors.
+It remembered 73 before the first arrival.
+Write down only the rise from the previous wire reading to this one.
+The dial rolls from 255 to zero.
+```
+
+In other words:
+
+1. For each row y, sum the alpha values of all 32 pixels. Take that sum
+   modulo 32 to determine the starting column.
+2. Traverse 32 pixels to the right on even rows or left on odd rows,
+   wrapping around at the image edges.
+3. Read the low two bits of R, then G, then B, repeatedly. Advance this
+   color cycle for every pixel without resetting it at the next row.
+4. Pack groups of four 2-bit symbols into bytes just as in stage one.
+5. Undo the running differential encoding: subtract the previous
+   encoded byte from the current encoded byte modulo 256. The initial
+   previous encoded byte is 73.
+
+A detail that matters: the previous value is the previous **wire byte**,
+not the previous decoded byte.
+
+The ledger also provides a verification test:
+
+```text
+WIRE / first eight / 9b e0 2c 6d c6 e6 1f 3f
+CLEAR / begins RELAY
+CLEAR / CRC32 / 4E82E224
+```
+
+My decoded stream had exactly those first eight wire bytes, and the
+CRC32 of its 64512 decoded bytes matched 0x4E82E224.
+
+## 4. Restore the hidden WAV file
+
+The second layer starts with another set of instructions:
+
+```text
+RELAY 9 / choir
+Skip 340 octets. Keep the next 44 intact.
+16 equal takes. Seat numbers in tape order:
+07 02 13 05 00 11 04 15 08 01 12 03 14 06 09 10
+Odd SEATS sang backwards. One beat from each, seats 00 to 15, repeat.
+Tape CRC32 CCE47224
+HANN 256 / stride 128 / low notes below / time east.
+```
+
+After the first 340 bytes, the next 44 bytes are a normal RIFF/WAVE
+header. The remaining 64128 bytes are the audio samples, stored as
+16 equal chunks of 4008 bytes each.
+
+The chunks are not in the correct order. Their seat numbers provide the
+permutation. Split the audio into 16 chunks, place each at its stated
+seat, and reverse every chunk with an odd seat number.
+
+Then interleave the chunks: take the first byte of seat 0, the first byte
+of seat 1, ... through seat 15, then the second byte of every seat, etc.
+
+Finally, prepend the original 44-byte WAV header. The complete
+reconstructed file has CRC32 0xCCE47224, matching the second verification
+value.
+
+## 5. Read the spectrogram
+
+The WAV file is 8-bit unsigned mono PCM at 8000 Hz. The relay explicitly
+gives the spectrogram settings:
+
+- Hann window: 256 samples
+- Stride (hop length): 128 samples
+- Time flowing left to right
+- Lower frequencies at the bottom
+
+A spectrogram shows how much energy is present at different
+frequencies at every point in time. Applying a short-time Fourier
+transform (STFT) with those settings reveals a Firefly-style symbol
+and the flag in plain text.
+
+```text
+BYPASS_CTF{DUSK_F4LLS_TW1CE}
+```
+
+## 6. Reproduce the entire solve
+
+You need the original `streak.png`, Python 3, Pillow and NumPy.
+
+Install the two dependencies:
+
+```sh
+python -m pip install pillow numpy
+```
+
+On macOS/Linux, use `python3` instead of `python` if needed.
+
+Copy the entire script below into `solve.py` next to the downloaded
+PNG. Run:
+
+```sh
+python solve.py streak.png
+```
+
+The script prints both instruction ledgers, checks both CRC32 values,
+writes the recovered WAV to `tape.wav` and produces `spectrogram.png`.
+Open the spectrogram to read the flag. Nothing is hardcoded from the
+decoded flag itself; the script recovers all payload data directly from
+the supplied image.
+
+### Full solve script
+
+```python
+import sys
+import zlib
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+path = sys.argv[1] if len(sys.argv) > 1 else "streak.png"
+im = Image.open(path)
+print(im.info["Description"], "\n")
+a = np.array(im.convert("RGBA"))
+assert a.shape == (8192, 32, 4)
+
+def unpack_symbols(symbols):
+    assert len(symbols) % 4 == 0
+    return bytes(
+        (int(x[0]) << 6) | (int(x[1]) << 4) |
+        (int(x[2]) << 2) | int(x[3])
+        for x in np.asarray(symbols).reshape(-1, 4)
+    )
+
+# Stage 1: first 128 rows, blue channel, lowest two bits.
+ledger = unpack_symbols(a[:128, :, 2].ravel() & 3)
+assert ledger.startswith(b"FEDRA")
+print(ledger.decode("ascii").strip(), "\n")
+
+# Stage 2: alpha-seeded row traversal and rotating RGB channels.
+symbols = []
+for y in range(128, a.shape[0]):
+    start = int(a[y, :, 3].sum()) % 32
+    direction = 1 if y % 2 == 0 else -1
+    for j in range(32):
+        x = (start + direction * j) % 32
+        channel = len(symbols) % 3
+        symbols.append(int(a[y, x, channel]) & 3)
+
+wire = unpack_symbols(symbols)
+assert wire[:8].hex() == "9be02c6dc6e61f3f"
+
+# Differential decoding, with previous WIRE byte initialized to 73.
+clear = bytes(
+    (current - previous) % 256
+    for current, previous in zip(wire, bytes([73]) + wire)
+)
+assert clear.startswith(b"RELAY")
+assert zlib.crc32(clear) == 0x4E82E224
+print("CLEAR CRC32: 4E82E224 - verified")
+print(clear[:340].decode("ascii").strip(), "\n")
+
+# Stage 3: restore the WAV header and deinterleave the audio.
+header = clear[340:384]
+assert header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+
+chunks = np.frombuffer(clear[384:], dtype=np.uint8).reshape(16, -1)
+seat_order = [7, 2, 13, 5, 0, 11, 4, 15,
+              8, 1, 12, 3, 14, 6, 9, 10]
+seats = [None] * 16
+for seat, chunk in zip(seat_order, chunks):
+    seats[seat] = chunk[::-1] if seat % 2 else chunk
+
+samples = np.array(seats).T.flatten()
+wav = header + samples.tobytes()
+assert zlib.crc32(wav) == 0xCCE47224
+Path("tape.wav").write_bytes(wav)
+print("Tape CRC32: CCE47224 - verified")
+
+# Stage 4: spectrogram. Unsigned 8-bit samples are centered at 128.
+x = samples.astype(float) - 128
+window = np.hanning(256)
+spectrum = np.stack([
+    np.abs(np.fft.rfft(x[i:i+256] * window))
+    for i in range(0, len(x)-255, 128)
+], axis=1)
+
+# Contrast stretch log magnitudes for a readable image.
+db = 20 * np.log10(spectrum[:128] + 1)
+lo = np.percentile(db, 35)
+hi = np.percentile(db, 99.7)
+normalized = np.clip((db-lo)/(hi-lo), 0, 1)
+
+# Flip frequency axis so low frequencies appear at the bottom.
+pic = Image.fromarray(np.uint8(normalized[::-1] * 255))
+pic = pic.resize((pic.width * 2, pic.height * 3))
+pic.save("spectrogram.png")
+print("Created spectrogram.png - open it to read the flag.")
+```
+
+Both CRC checks passed when running this script against the original PNG.
+
+## Final flag
+
+```text
+BYPASS_CTF{DUSK_F4LLS_TW1CE}
+```
+
+## Takeaway
+
+The intended clue was literal: scrolling changes the scrollbar. Its
+texture was hiding the actual challenge file. Inspecting complete CSS
+rules and following their referenced assets was more useful than
+searching all scripts for the flag format.

@@ -1,0 +1,162 @@
+# number station — BYPASS CTF
+
+**Author:** Jack Sparrow
+**Points:** 200
+**Input:** beacon.json
+
+## Flag
+`BYPASS_CTF{sm00th_ord3rs_sp1ll_th3_wh0le_s3cr3t}`
+
+## Approach
+
+The file contains p, g, A and a hex ciphertext. Diffie-Hellman publishes
+A = g^x mod p, where x is the private exponent. The challenge hints that the
+modulus was badly selected. Checking p reveals that it is actually prime,
+but the order of its multiplicative group (p-1) is smooth.
+
+### 1. Factor the group order
+
+On Linux with GNU coreutils:
+
+```sh
+factor "$(python3 -c 'import json; print(json.load(open("beacon.json"))["p"]-1)')"
+```
+
+The 17 distinct prime factors are:
+```
+2 904898101 2455863073 3786465197 3914599631 4609161301
+5689296659 7174665863 8354868023 8579525827 8712499427
+10288003463 12819100267 14484115433 15109127641
+15815676271 17070904247
+```
+
+Their product is exactly p-1. Checking g^((p-1)/r) != 1 for each
+prime factor r proves that g has full order p-1. Since the largest prime
+factor is only about 17 billion, the biggest baby-step giant-step table
+needs roughly 131 thousand entries, rather than attacking the entire
+525-bit group at once.
+
+### 2. Pohlig–Hellman
+
+For each prime factor r, let k = (p-1)/r. Then
+
+    (g^k)^x = A^k (mod p)
+
+The new base g^k has order r, so baby-step giant-step obtains x mod r.
+The Chinese remainder theorem combines those residues to recover x modulo
+p-1. This works directly because the factors are distinct.
+
+The largest-factor discrete log requires only O(sqrt(r)) time and memory.
+The solver checks the complete recovered exponent by recomputing A.
+
+### 3. Decrypt the static
+
+The exponent is serialized to its minimal big-endian byte representation,
+then SHA-256 is applied. The first 16 digest bytes form the AES-128 key.
+The ciphertext decrypts with CTR mode and a 16-byte all-zero initial
+counter. The encryption format was inferred by testing plausible key
+derivations and encryption modes, then confirmed by recovering the
+complete flag.
+
+### 4. Reproduce
+
+Save the following complete solver as number_station_solver.py alongside
+beacon.json. The factorization is embedded for portability, but the solver
+checks its product and the generator order. No private exponent or flag
+is hardcoded.
+
+```sh
+python3 -m pip install cryptography
+python3 number_station_solver.py beacon.json
+```
+
+## Complete solver
+
+```python
+#!/usr/bin/env python3
+import sys, json, hashlib, math
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+# Complete prime factorization of the supplied p-1, obtained with GNU factor.
+factors = [
+    2, 904898101, 2455863073, 3786465197, 3914599631,
+    4609161301, 5689296659, 7174665863, 8354868023,
+    8579525827, 8712499427, 10288003463, 12819100267,
+    14484115433, 15109127641, 15815676271, 17070904247
+]
+
+def bsgs(base, target, p, order):
+    m = math.isqrt(order) + 1
+    table = {}
+    v = 1
+    for j in range(m):
+        table[v] = j
+        v = v * base % p
+    step = pow(pow(base, m, p), -1, p)
+    v = target
+    for i in range(m):
+        if v in table:
+            x = (i*m + table[v]) % order
+            assert pow(base, x, p) == target
+            return x
+        v = v * step % p
+    raise ValueError("No logarithm found")
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else "beacon.json"
+    with open(path) as f:
+        q = json.load(f)
+    p, g, A = q["p"], q["g"], q["A"]
+    n = p - 1
+    assert math.prod(factors) == n
+    assert all(pow(g, n//r, p) != 1 for r in factors)
+    residues = []
+    for r in factors:
+        k = n // r
+        a = bsgs(pow(g, k, p), pow(A, k, p), p, r)
+        residues.append(a)
+        print(f"x mod {r} = {a}")
+    x = sum(a*(n//r)*pow(n//r, -1, r)
+            for r,a in zip(factors,residues)) % n
+    assert pow(g, x, p) == A
+    print("Private exponent:", x)
+    print("Public value verified:", pow(g, x, p) == A)
+    secret = x.to_bytes((x.bit_length()+7)//8, "big")
+    key = hashlib.sha256(secret).digest()[:16]
+    print("AES key:", key.hex())
+    cipher = Cipher(algorithms.AES(key), modes.CTR(bytes(16)))
+    dec = cipher.decryptor()
+    flag = dec.update(bytes.fromhex(q["flag_ciphertext"])) + dec.finalize()
+    assert flag.startswith(b"BYPASS_CTF{") and flag.endswith(b"}")
+    print("Flag:", flag.decode())
+
+if __name__ == "__main__":
+    main()
+
+```
+
+## Verification output
+
+```text
+x mod 2 = 0
+x mod 904898101 = 194833446
+x mod 2455863073 = 1001681112
+x mod 3786465197 = 988967263
+x mod 3914599631 = 1736571899
+x mod 4609161301 = 1069706298
+x mod 5689296659 = 3100533681
+x mod 7174665863 = 483345269
+x mod 8354868023 = 2538893719
+x mod 8579525827 = 8428773171
+x mod 8712499427 = 5213654901
+x mod 10288003463 = 2455378194
+x mod 12819100267 = 12417102490
+x mod 14484115433 = 5409924375
+x mod 15109127641 = 3381740591
+x mod 15815676271 = 13466973939
+x mod 17070904247 = 8776559971
+Private exponent: 21780433637965628836084848596627405323855816698082972782865722890555319278921894231822207972962053786162564535038237524613241337666954674896953392010511879556
+Public value verified: True
+AES key: 1aa3de70b844f18354efe63720e61d67
+Flag: BYPASS_CTF{sm00th_ord3rs_sp1ll_th3_wh0le_s3cr3t}
+```

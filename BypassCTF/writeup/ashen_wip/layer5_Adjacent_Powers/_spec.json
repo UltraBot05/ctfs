@@ -1,0 +1,4 @@
+{
+ "record": "Adjacent Powers",
+ "specification": "The permutation is a single cycle of 43 labels. Probe columns are input,p^k(input),p^(k+1)(input) for fixed unknown k. Targets are one-step images.\n\nCanonical answer: preimages in order comma-separated."
+}

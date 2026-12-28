@@ -1,0 +1,45 @@
+FEDRA BLACKOUT LOGS - easy write-up
+===================================
+FLAG: BYPASS_CTF{7h3_c17y_n3v3r_w0k3}
+
+HOW TO GET IT YOURSELF
+1. Put solve_fedra.py and FEDRA_Blackout_Logs.img in one folder.
+2. Run:  python3 solve_fedra.py FEDRA_Blackout_Logs.img
+3. The last line printed is the flag.
+
+WHAT THE SCRIPT DOES
+
+Step 1: repair the drive
+- The file begins with "BLKCAP7" and a JSON note with the rules.
+- Addresses are scrambled by a bit shuffle plus XOR. The
+  "calibration" pairs reveal both.
+- Follow the "root" index to 205 pieces (extents). Each lost part is
+  rebuilt by XORing the other four with the parity part.
+- Join, trim, decompress, and check SHA-256.
+
+Step 2: find the real history
+- The result begins with "BLKT2". Bytes 6-37 are the hash of the
+  last genuine history entry.
+- Each entry = two 16-byte fragments XOR the previous hash. Keep the
+  pair whose SHA-256 matches, then walk backwards (24 entries).
+- The "D" entries decompress to a DISPATCH-... string. It is the
+  first key.
+
+Step 3: open 17 locked blocks, one after another
+  key  = SHAKE256("BA" + block number (4 bytes) + previous answers)
+  data = zlib_decompress(block XOR key)
+- Blocks 1-16 hold two puzzles each. Their two answers, joined by a
+  newline, unlock the next block. Block 17 is the flag.
+
+THE 32 PUZZLES (in order)
+ 1 record chain, fragment timeline     9 subset sum, station ordering
+ 2 crew scheduling, archive blocks    10 made-up language, ring overlap
+ 3 record matching, damaged strings   11 page chain, seating logic
+ 4 job shop, clock fitting            12 erasure code, image tiles
+ 5 custom base32, image-hidden data   13 clock recovery, noisy log
+ 6 event ordering, BWT codec          14 DNA assembly, budget selection
+ 7 bit shuffle, parity rows           15 code dictionary, polynomial code
+ 8 motion tracking, XOR stripes       16 affine cipher, chained frames
+
+Each puzzle's exact rules are inside its JSON header. After running,
+look in the fedra_work folder to study the data (p1, p2, ... folders).

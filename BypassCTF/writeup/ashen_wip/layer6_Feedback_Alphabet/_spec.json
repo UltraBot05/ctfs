@@ -1,0 +1,4 @@
+{
+ "record": "Feedback Alphabet",
+ "specification": "All sequences restart with the same unknown IV. c[i]=m[i]+k[i mod period]+a*c[i-1] mod 251, period 5\u201310. One calibration cell is wrong.\n\nCanonical answer: ASCII message."
+}

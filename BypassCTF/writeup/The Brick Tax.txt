@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+r"""
+The Brick Tax  |  BYPASS CTF  |  offline walkthrough and solver
+
+Keep this text file beside the original The_Brick_Tax.png. From that folder
+in PowerShell, run the following commands. The install step is only needed
+if you do not already have these packages.
+
+    python -m pip install Pillow numpy "scipy>=1.9"
+    python -I "The Brick Tax.txt"
+
+You can also pass the image path as the last argument. To see the hidden
+print instructions in your terminal, add --survey. Use a wide terminal.
+The last line of a successful run is the recovered flag.
+
+Tested with Python 3.12.10, Pillow 12.3.0, NumPy 2.5.3 and SciPy 1.18.1.
+Use Python 3.10 or newer. The solver only reads the input and prints output.
+
+How the puzzle fits together
+
+1. The two print passes are color differences. Each is constant over 6x6
+   pixels. Two negative values per pass give corresponding registration
+   marks. Align the grids, then XOR the two 2-bit symbols at each position.
+2. A text panel in rows 0 through 65 describes a square of 100 bricks.
+   Orient each brick, read its core and find all seam labels consistent with
+   the damaged edges. Matching edges reconstruct the wall. Its serial-number
+   checksum distinguishes arrangements that look identical at the edges.
+3. A length-prefixed receipt across the wall describes a domino optimization.
+   A dynamic program bounds the cost of completing each partial covering.
+   Only explore placements that can still meet the printed minimum.
+4. The matching opens the load record. A binary optimization chooses a facing
+   for every support, minimizing the weight of disagreements. The facing
+   array opens the last record. Both records carry SHA-256 checksums.
+
+Checkpoints for the original PNG
+    353 x 353 cells, step vectors (238,266) and (19,303)
+    100 bricks, 27 ambiguous edges, 3435 receipt bytes
+    50 dominoes, 24 vertical, cost 340037, residues 7 and 3
+    25 facing bits set, residue 7, disagreement weight 125
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import struct
+import zlib
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from scipy.optimize import Bounds, LinearConstraint, milp
+
+PNG_SHA256 = "8afe539b02f0b92af008a0d9676f5d2b7946d0364477a01d22d2cf73efb6c99c"
+BOOK = (0, 3, 5, 6, 8, 11, 13, 14, 17)  # Read from the survey panel.
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def compact(values):
+    return json.dumps(values, separators=(",", ":")).encode("ascii")
+
+
+def survey(path, show):
+    check(hashlib.sha256(path.read_bytes()).hexdigest() == PNG_SHA256,
+          "Input differs from the original The_Brick_Tax.png. Check the download.")
+    with Image.open(path) as image:
+        r, g, b = np.asarray(image, dtype=np.int16).transpose(2, 0, 1)
+    # The first pixel in a block is sufficient, since all 36 differences agree.
+    first = ((g - r) // 2)[::6, ::6]
+    second = ((g - b) // 2)[::6, ::6]
+    n = len(first)
+
+    def mark(plane, value):
+        (y, x), = np.argwhere(plane == value).tolist()
+        return x, y
+
+    x1, y1 = mark(first, -1)
+    x2, y2 = mark(first, -2)
+    u1, v1 = mark(second, -1)
+    u2, v2 = mark(second, -2)
+    check(y1 == y2, "The two horizontal marks were not found.")
+    # The marks share a row, so their separation determines the horizontal
+    # step in the wrapped second grid. Arithmetic here is modulo 353.
+    inv = pow(x2 - x1, -1, n)
+    dx, dy = (u2 - u1) * inv % n, (v2 - v1) * inv % n
+    xs = np.arange(n) - x1
+    base_u, base_v = (u1 + dx * xs) % n, (v1 + dy * xs) % n
+
+    # Row 69 is just below the marks. The blank gap between panel and wall
+    # means a correct match there has zero XOR. Score all possible steps
+    # on 42 samples and check the winner on the whole row.
+    yy, xx = np.indices((n, n))
+    scores = np.zeros((n, n), dtype=np.int16)
+    for i in range(42):
+        scores += second[(base_v[i] + yy) % n, (base_u[i] + xx) % n] == first[y1 + 1, i]
+    sy, sx = np.unravel_index(scores.argmax(), scores.shape)
+    aligned = second[(base_v + (yy - y1) * sy) % n, (base_u + (yy - y1) * sx) % n]
+    panel = first ^ aligned
+    check(not panel[y1:y1 + 2].any(), "The registration rows disagree.")
+    print(f"Grid {n} x {n}, steps ({dx},{dy}) and ({sx},{sy})")
+    if show:
+        for row in panel[:66]:
+            print("".join("#" if cell else " " for cell in row).rstrip())
+    # The occupied rectangle below the panel spans x=56..295 and y=72..311.
+    y, x = np.nonzero(panel[70:])
+    top, left = int(y.min()) + 70, int(x.min())
+    wall = panel[top:top + 240, left:left + 240]
+    return wall.reshape(10, 24, 10, 24).transpose(0, 2, 1, 3).reshape(100, 24, 24)
+
+
+def hamming(value):
+    """Hamming(15,11) with even parity, positions numbered from 1."""
+    word = parity = 0
+    for i, pos in enumerate((3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15)):
+        if value & (1 << i):
+            word |= 1 << (pos - 1)
+            parity ^= pos
+    for pos in (1, 2, 4, 8):
+        if parity & pos:
+            word |= 1 << (pos - 1)
+    return word
+
+
+def read_brick(brick):
+    # Four rotations with or without reflection. For each orientation,
+    # relabel the four ink colors using the inset corners clockwise from TL.
+    for base in (brick, brick.T):
+        for turns in range(4):
+            t = np.rot90(base, turns)
+            ink = np.zeros(4, dtype=int)
+            ink[t[[1, 1, -2, -2], [1, -2, -2, 1]]] = [3, 2, 1, 0]
+            u = ink[t]
+            sides = np.array([u[0], u[:, 0], u[-1], u[:, -1]])  # N, W, S, E
+            if u[0, 0] != 0 or sides.max() != 1:
+                continue
+            # Fifteen dots per side at offsets 4..18. Keep every codebook
+            # index within two bit errors. Choosing the nearest can lose ties.
+            words = sides[:, 4:19] @ (1 << np.arange(15))
+            options = [tuple(i for i, v in enumerate(BOOK)
+                             if (int(w) ^ hamming(v)).bit_count() <= 2) for w in words]
+            check(all(options), "Unrecognized edge dots.")
+            quads = u[4:20, 4:20].reshape(-1, 4)
+            core = (quads @ [64, 16, 4, 1]).astype(np.uint8).tobytes()
+            return options, core
+    raise ValueError("No valid orientation for one of the bricks.")
+
+
+def arrangements(options):
+    """Each position's domain is a bit set of possible physical bricks."""
+    full = (1 << 100) - 1
+    index = [[sum(1 << i for i, tile in enumerate(options) if seam in tile[d])
+              for seam in range(9)] for d in range(4)]
+    domains = [full] * 100
+    links = [[] for _ in domains]
+    for pos in range(100):
+        r, c = divmod(pos, 10)
+        neighbors = (r > 0, c > 0, r < 9, c < 9)
+        for d, step in enumerate((-10, -1, 10, 1)):
+            if neighbors[d]:
+                # Interior seams must permit at least one nonzero value.
+                domains[pos] &= sum(1 << i for i, t in enumerate(options) if max(t[d]) > 0)
+                links[pos].append((pos + step, d))
+            else:
+                domains[pos] &= index[d][0]
+
+    # Opposites in N,W,S,E order have indices d and d XOR 2.
+    matches = [[0] * 4 for _ in options]
+    for i, tile in enumerate(options):
+        for d, side in enumerate(tile):
+            for seam in side:
+                if seam:
+                    matches[i][d] |= index[d ^ 2][seam]
+
+    board = [None] * 100
+
+    def search(unused, slots):
+        if not slots:
+            yield board.copy()
+            return
+        pos = min(slots, key=lambda j: (domains[j] & unused).bit_count())
+        rest = slots.copy()
+        rest.remove(pos)
+        available = domains[pos] & unused
+        while available:
+            bit = available & -available
+            available ^= bit
+            i = bit.bit_length() - 1
+            board[pos] = i
+            saved = []
+            for neighbor, d in links[pos]:
+                if board[neighbor] is None:
+                    saved.append((neighbor, domains[neighbor]))
+                    domains[neighbor] &= matches[i][d]
+            yield from search(unused ^ bit, rest)
+            for neighbor, old in saved:
+                domains[neighbor] = old
+            board[pos] = None
+
+    yield from search(full, list(range(100)))
+
+
+def read_receipt(options, cores):
+    for order in arrangements(options):
+        raw = b"".join(cores[i][10:] for i in order)
+        size = int.from_bytes(raw[:2], "big")
+        try:
+            receipt = json.loads(raw[2:2 + size])
+        except (ValueError, UnicodeDecodeError):
+            continue
+        tiles = [struct.unpack(">5H", cores[i][:10]) for i in order]
+        serials = [tile[0] for tile in tiles]
+        if hashlib.sha256(compact(serials)).hexdigest() == receipt.get("wall_sha256"):
+            print(f"Wall serial checksum OK, receipt {size} bytes")
+            return receipt, tiles, [options[i] for i in order]
+    raise ValueError("No arrangement passed the wall checksum.")
+
+
+def matching(tiles, edges, target):
+    # Cost, seam and stamp rules come from the reconstructed inventory.
+    moves = [[] for _ in tiles]
+    for i, (first, *costs) in enumerate(tiles):
+        r, c = divmod(i, 10)
+        for down, step, d in ((0, 1, 3), (1, 10, 2)):
+            if (r if down else c) == 9:
+                continue
+            j = i + step
+            second = tiles[j][0]
+            seam, = (set(edges[i][d]) & set(edges[j][d ^ 2])) - {0}
+            cost = costs[d] + tiles[j][1 + (d ^ 2)]
+            tax = seam * (r + 1) + 3 * (c + 1) + (7 if down else 1)
+            stamp = (first ^ second) + seam * (c + 1) + 7 * r
+            item = [r, c, "D" if down else "R", first, second, seam]
+            moves[i].append((down, cost, tax, stamp, item))
+
+    def children(i, mask, vertical):
+        # i is the first unfilled cell. Bit k marks i+k as already covered.
+        for down, cost, tax, stamp, item in moves[i]:
+            if down:
+                if not vertical:
+                    continue
+                j, new_mask = i + 1, (mask >> 1) | (1 << 9)
+            else:
+                if mask & 2:
+                    continue
+                j, new_mask = i + 2, mask >> 2
+            while new_mask & 1:
+                new_mask >>= 1
+                j += 1
+            yield (j, new_mask, vertical - down), cost, tax, stamp, item
+
+    @cache
+    def bound(i, mask, vertical):
+        # Ignoring the two residues gives a lower bound on completion cost.
+        if 2 * vertical > 100 - i - mask.bit_count():
+            return float("inf")
+        if i == 100:
+            return 0
+        return min((cost + bound(*child)
+                    for child, cost, *_ in children(i, mask, vertical)), default=float("inf"))
+
+    def search(state, tax_left, stamp_left, budget):
+        if state[0] == 100:
+            return [] if tax_left == stamp_left == budget == state[2] == 0 else None
+        for child, cost, tax, stamp, item in children(*state):
+            if cost + bound(*child) > budget:
+                continue
+            tail = search(child, (tax_left - tax) % 11, (stamp_left - stamp) % 7, budget - cost)
+            if tail is not None:
+                return [item] + tail
+        return None
+
+    result = search((0, 0, 24), 7, 3, target)
+    check(result is not None and len(result) == 50, "No valid minimum-cost covering.")
+    print(f"50 dominoes, 24 vertical, cost {target}, residues 7 and 3")
+    return result
+
+
+def open_record(material, sealed):
+    """Apply the receipt's envelope specification and check the result."""
+    key = hashlib.sha256(compact(material)).digest()
+    data = bytes.fromhex(sealed["ciphertext"])
+    stream = b"".join(hmac.digest(key, j.to_bytes(4, "big"), "sha256")
+                      for j in range((len(data) + 31) // 32))
+    message = bytes(x ^ y for x, y in zip(data, stream))
+    check(hashlib.sha256(message).hexdigest() == sealed["sha256"], "Record checksum failed.")
+    return message
+
+
+def facing_bits(count, record):
+    # Variable order is support bits, quotient for the sum modulo 17,
+    # then one XOR indicator per observation.
+    obs = record["observations"]
+    n = count + 1 + len(obs)
+    objective = np.zeros(n)
+    objective[count + 1:] = [w if p == 0 else -w for i, j, p, w in obs]
+    constant = sum(w * p for i, j, p, w in obs)
+    constraints = []
+
+    def add(coeffs, low, high):
+        row = np.zeros(n)
+        for index, value in coeffs.items():
+            row[index] = value
+        constraints.append(LinearConstraint(row, low, high))
+
+    add(dict.fromkeys(range(count), 1), record["ones"], record["ones"])
+    weights = {i: i + 1 for i in range(count)}
+    weights[count] = -17
+    add(weights, record["residue"], record["residue"])
+    # For binary X and Y, |X-Y| <= Z <= min(X+Y, 2-X-Y) forces Z = X XOR Y.
+    for k, (i, j, p, w) in enumerate(obs, count + 1):
+        add({i: 1, j: 1, k: -1}, 0, np.inf)
+        add({i: 1, j: 1, k: 1}, -np.inf, 2)
+        add({i: 1, j: -1, k: 1}, 0, np.inf)
+        add({i: -1, j: 1, k: 1}, 0, np.inf)
+    constraints.append(LinearConstraint(objective, -np.inf, record["upper_bound"] - constant))
+    upper = np.ones(n)
+    upper[count] = (count * (count + 1) // 2) // 17
+    res = milp(objective, integrality=[1] * (count + 1) + [0] * len(obs),
+               bounds=Bounds(0, upper), constraints=constraints, options={"mip_rel_gap": 0})
+    check(res.success, res.message)
+    bits = np.rint(res.x[:count]).astype(int).tolist()
+    residue = sum((i + 1) * x for i, x in enumerate(bits)) % 17
+    loss = sum(w for i, j, p, w in obs if (bits[i] ^ bits[j]) != p)
+    check((sum(bits), residue) == (record["ones"], record["residue"]), "Bad support counts.")
+    check(loss == round(res.fun + constant) <= record["upper_bound"], "Bad observation cost.")
+    print(f"{sum(bits)} facing bits set, residue {residue}, disagreement weight {loss}")
+    return bits
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Recover The Brick Tax from the original PNG.")
+    parser.add_argument("image", nargs="?", type=Path, default=Path(__file__).with_name("The_Brick_Tax.png"))
+    parser.add_argument("--survey", action="store_true", help="Print the hidden survey in ASCII.")
+    args = parser.parse_args()
+    bricks = survey(args.image, args.survey)
+    options, cores = zip(*(read_brick(t) for t in bricks))
+    ambiguous = sum(len(side) > 1 for tile in options for side in tile)
+    print(f"{len(cores)} bricks, {ambiguous} ambiguous edges")
+    doc, tiles, edges = read_receipt(options, cores)
+    pairs = matching(tiles, edges, doc["minimum_cost"])
+    record = json.loads(zlib.decompress(open_record(pairs, doc["sealed"])))
+    bits = facing_bits(len(pairs), record)
+    flag = open_record(bits, record["sealed"]).decode("ascii")
+    check(flag.startswith("BYPASS_CTF{") and flag.endswith("}"), "Unexpected flag format.")
+    print("Both record checksums OK")
+    print(flag)
+
+
+if __name__ == "__main__":
+    main()

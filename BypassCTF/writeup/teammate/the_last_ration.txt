@@ -1,0 +1,53 @@
+THE LAST RATION - easy write-up
+===============================
+
+FILES
+  salt_lake.py              how the challenge was made
+  quarantine_receipts.json  the data (3 "dispatchers" + encrypted message)
+  solve.py                  the solver
+
+HOW TO GET THE FLAG (Linux / WSL / Kali)
+  1. Put solve.py and quarantine_receipts.json in the same folder.
+  2. python3 -m venv v && . v/bin/activate
+  3. pip install fpylll cysignals
+  4. python3 solve.py
+  5. Wait about 5-15 minutes (depends on your PC). The last line is the flag.
+  If you stop it, run it again: it resumes from state.pkl.
+  (Delete state.pkl for a fresh start.)
+
+WHAT IS GOING ON
+  * There are 88 secret 2-byte words. 64 are shared by all three
+    dispatchers, and each dispatcher has 8 extra ones.
+  * The encryption key is just SHA-256 of the 64 shared words in a set order.
+    Get the words -> get the flag.
+
+STEP 1 - Which ticket is which?
+  Each dispatcher renames the words with x -> (a*x+b)/(c*x+d) mod 2147483647.
+  Such a map is fixed by only 3 points. So guess 3 pairs, build the map,
+  and check how many other tickets land in the other list. A right guess
+  gives 64 hits.
+
+STEP 2 - Turn receipts into equations
+  A word is two bytes (p, r). The dispatchers read it as:
+      A: p + 256*r
+      B: 256*p + r
+      C: p + 256*(255 - r)
+  All are simple linear formulas, so there are only 176 unknown bytes.
+  Each receipt says:  salt + sum(coef * word)  mod q
+  but hides the lowest 16-20 bits. That hidden part is a "small error".
+
+STEP 3 - Lattice (LLL)
+  We want small numbers (bytes 0-255, small errors) that satisfy many
+  modular equations. LLL is an algorithm that finds such short vectors.
+  Equations are added one at a time to keep it fast. In my run the answer
+  appeared after 63 of the 78 equations.
+
+STEP 4 - Decrypt
+  key    = SHA256("SALT-LAKE/QUARANTINE\0" + 64 shared words)
+  stream = SHAKE256("dispatch\0" + key + nonce)
+  flag   = encrypted XOR stream
+  The "seal" (HMAC) matching proves the key is correct.
+
+WHY NOT ONE DISPATCHER AT A TIME?
+  One dispatcher leaks fewer bits than it has unknowns. Combining all
+  three through the shared words gives more than enough.

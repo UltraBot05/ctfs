@@ -1,0 +1,4 @@
+{
+ "record": "Reversible Loom",
+ "specification": "A reversible one-dimensional binary cellular process holds two circular rows A and B. For one update, compute `(A,B) -> (B, A xor F(B))`. F applies an unknown eight-bit radius-one rule: the neighborhood index is `4*left + 2*center + right`, with circular edges and bit indices increasing left-to-right (bit zero first). A rule byte's bit at that index gives the output. Exported rows are cyclically rotated left by an unknown common number of bits. Calibration experiments provide initial canonical row pairs, multiple update counts and exported results, never revealing the rule or export offset. Infer these and rewind the main process.\n\nCanonical answer: decimal rule, decimal export rotation, and the two initial canonical row integers, all comma-separated."
+}

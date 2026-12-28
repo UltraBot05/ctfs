@@ -1,0 +1,462 @@
+FLAG : BYPASS_CTF{7h3_3mp7y_ch4nn3l_r3m41n5}
+
+"""WLF Courier Intercept | Offline reproduction
+
+Place this text file next to WLF_Courier_Intercept.pcap. In PowerShell run
+    python "WLF Courier Intercept.txt"
+
+Use Python 3.10 or later. No extra packages or network access are needed.
+Pass the capture path as an optional argument if you moved it.
+
+1. Parse the little-endian PCAP and reassemble IPv4 by addresses, protocol,
+   ID and fragment offset. This capture has 221 complete UDP datagrams.
+2. The WLCCTRL record describes nine streams. Check CRC32 before accepting
+   data, reject stale epochs and subtract start_sequence modulo 65536.
+   The calibration pairs give each stream's four-byte XOR mask. Verify
+   each 20-byte stream against its SHA-256, join by ID, and hex-encode.
+3. Order the 58 NOTE fragments by their 32-bit indices. Verify the notebook
+   digest. Its rule defines the page reader below. Page keys use the exact
+   preceding answer with no trailing newline.
+4. The numbered routes below compute all 16 answers. For instance, page 2
+   interleaves four Huffman lanes and page 6 uses a minimum-error path over
+   16 history states. On the last two puzzles, follow parents backwards
+   from the supplied terminal, then reverse the payload order.
+5. Page 17 contains the literal flag. The program checks every inflated
+   page against its own SHA-256 before printing the final result.
+"""
+import base64, hashlib, hmac, json, struct, sys, zlib
+from collections import Counter, defaultdict, deque
+from itertools import permutations, combinations, product
+from pathlib import Path
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def packets(data):
+    pos = 24
+    fragments = {}
+    while pos<len(data):
+        size = struct.unpack_from('<I',data,pos+8)[0]
+        ip = data[pos+30:pos+16+size]
+        pos += size+16
+        total,ident,flags = struct.unpack_from('>HHH',ip,2)
+        offset = (flags&8191)*8
+        group = fragments.setdefault((ip[12:16],ip[16:20],ip[9],ident),{})
+        body = ip[4*(ip[0]&15):total]
+        if offset in group and group[offset]!=body:
+            raise ValueError('Conflicting IP fragments')
+        group[offset] = body
+    for (src,dst,proto,ident),parts in sorted(fragments.items(),key=lambda p:p[0][3]):
+        udp = b''
+        for offset,part in sorted(parts.items()):
+            if offset!=len(udp):
+                raise ValueError('Missing IP fragment')
+            udp += part
+        sport,dport,length = struct.unpack_from('>HHH',udp)
+        if len(udp)!=length:
+            raise ValueError('UDP length mismatch')
+        yield ident,src[-1],sport,udp[8:]
+
+def read_capture(path):
+    data = path.read_bytes()
+    check(data[:4]==bytes.fromhex('d4c3b2a1'),'Expected little-endian PCAP')
+    payloads = [b for _,_,_,b in packets(data)]
+    control, = [json.loads(b[8:]) for b in payloads if b.startswith(b'WLCCTRL\0')]
+    valid = [b[:-4] for b in payloads if zlib.crc32(b[:-4])==int.from_bytes(b[-4:],'big')]
+    token = bytearray()
+    for r in sorted(control['streams'],key=lambda r:r['id']):
+        masks = {bytes(a^b for a,b in zip(bytes.fromhex(x),bytes.fromhex(y))) for x,y in r['calibration']}
+        mask, = masks
+        chunks = {}
+        for b in valid:
+            if b[:4]!=b'WLC4' or b[4]!=r['id'] or b[7]!=r['epoch']:
+                continue
+            j = (int.from_bytes(b[5:7],'big')-r['start_sequence'])%65536
+            chunks[j] = bytes(v^mask[(2*j+i)%4] for i,v in enumerate(b[8:]))
+        raw = b''.join(chunks[i] for i in range(r['bytes']//2))
+        check(hashlib.sha256(raw).hexdigest()==r['sha256'],'Stream mismatch')
+        token.extend(raw)
+    notes = {int.from_bytes(b[4:8],'big'):b[8:] for b in valid if b[:4]==b'NOTE'}
+    body = b''.join(notes[i] for i in range(len(notes)))
+    check(hashlib.sha256(body).hexdigest()==control['notebook_sha256'],'Notebook mismatch')
+    print(len(payloads),'datagrams,',len(control['streams']),'streams,',len(notes),'note fragments verified')
+    return token.hex(),json.loads(body)
+
+def read_page(book, n, answer):
+    page = book['pages'][n-1]
+    check(page['number'] == n, 'Unexpected page order')
+    key = hashlib.sha256(answer.encode('utf-8') + bytes.fromhex(book['salt'])).digest()
+    body = base64.b64decode(page['body'])
+    raw = bytearray()
+    for offset in range(0, len(body), 32):
+        block = struct.pack('>HI', n, offset // 32)
+        pad = hmac.digest(key, block, 'sha256')
+        raw.extend(a ^ b for a, b in zip(body[offset:offset+32], pad))
+    plain = zlib.decompress(raw)
+    check(hashlib.sha256(plain).hexdigest() == page['sha256'], 'Bad page checksum')
+    return plain.decode('utf-8')
+
+routes = {}
+def modular_system(rows, p):
+    rows = rows[:]
+    n = len(rows[0])-1
+    for i in range(n):
+        j = next(j for j in range(i,len(rows)) if rows[j][i]%p)
+        rows[i],rows[j] = rows[j],rows[i]
+        inv = pow(rows[i][i],-1,p)
+        rows[i] = [x*inv%p for x in rows[i]]
+        for k in range(len(rows)):
+            if i!=k and rows[k][i]:
+                rows[k] = [(x-rows[k][i]*y)%p for x,y in zip(rows[k],rows[i])]
+    return [row[-1] for row in rows[:n]]
+
+def poly(coeff,x,p):
+    v = 0
+    for c in reversed(coeff):
+        v = (v*x+c)%p
+    return v
+
+def csv(values):
+    return ','.join(map(str,values))
+
+
+def choirs(d):
+    p,k,t = d['modulus'],d['degree_each']+1,d['bad_pairs']
+    data = [(r['x'],r['unordered_pair']) for r in d['rows'] if r.get('unordered_pair')]
+    # The pair sum is an ordinary degree-7 Reed-Solomon word.
+    # Solve Q(x)=sum(x)*E(x) with a monic degree-t error locator E.
+    rows = []
+    for x,pair in data:
+        powers = [pow(x,i,p) for i in range(k+t)]
+        y = sum(pair)%p
+        rows.append(powers + [-y*v%p for v in powers[:t]] + [y*powers[t]%p])
+    loc = modular_system(rows,p)[k+t:]+[1]
+    bad = sorted(x for x,_ in data if poly(loc,x,p)==0)
+    good = [(x,pair) for x,pair in data if x not in bad]
+    def interpolate(ys):
+        return modular_system([[pow(x,i,p) for i in range(k)]+[y] for (x,_),y in zip(good,ys)],p)
+    sums = interpolate([sum(pair)%p for _,pair in good[:k]])
+    for ys in product(*(pair for x,pair in good[:k])):
+        a = interpolate(ys)
+        b = [(s-v)%p for s,v in zip(sums,a)]
+        if all(sorted([poly(a,x,p),poly(b,x,p)])==sorted(pair) for x,pair in good):
+            return '|'.join(map(csv,sorted([a,b])+[bad]))
+routes[1] = choirs
+
+def telegraph(d):
+    tx = d['transmitted_bits']
+    n = len(tx)
+    order = sorted(range(n),key=lambda i:i%d['lanes'])
+    raw = sum(int(v)<<(n-1-i) for v,i in zip(tx,order))
+    def bursts(lo,hi):
+        for size in d['burst_lengths']:
+            for i in range(lo,hi-size+1):
+                yield sum(1<<(n-1-j) for j in order[i:i+size]),f'{i}:{size}'
+    variants = [(raw^a^b,f'{i},{j}') for (a,i),(b,j) in product(*(bursts(*r) for r in d['burst_windows']))]
+    lengths = d['partial_lengths'].copy()
+    missing = sorted(c for c,v in lengths.items() if v is None)
+    for sizes in permutations(d['erased_length_multiset']):
+        lengths.update(zip(missing,sizes))
+        width = max(lengths.values())
+        lookup = [None]*(1<<width)
+        code = old = 0
+        for size,c in sorted((v,c) for c,v in lengths.items()):
+            code <<= size-old
+            for j in range(1<<(width-size)):
+                lookup[(code<<(width-size))+j] = (size,ord(c))
+            old = size
+            code += 1
+        for bits,flips in variants:
+            bits <<= width
+            remain = n
+            msg = bytearray()
+            while remain>0:
+                size,value = lookup[(bits>>remain)&((1<<width)-1)]
+                msg.append(value)
+                remain -= size
+            if remain==0 and len(msg)==d['plaintext_length'] and zlib.crc32(msg)==d['crc32']:
+                return msg.decode()+'|'+flips+'|'+csv(f'{c}:{lengths[c]}' for c in missing)
+routes[2] = telegraph
+
+def rack(d,*files):
+    groups = defaultdict(list)
+    p,k,t = d['field'],d['degree']+1,d['corrupt_per_group']
+    for e in files:
+        tag,x,*vals = struct.unpack('>10sB20H',base64.b64decode(e['base64']))
+        groups[tag].append((x,vals,Path(e['name']).stem))
+    bad, chunks = [],{}
+    for shards in groups.values():
+        rows = []
+        for x,vals,name in shards:
+            powers = [pow(x,i,p) for i in range(k+t)]
+            y = vals[0]
+            rows.append(powers+[-y*v%p for v in powers[:t]]+[y*powers[t]%p])
+        loc = modular_system(rows,p)[k+t:]+[1]
+        good = []
+        for x,vals,name in shards:
+            if poly(loc,x,p)==0:
+                bad.append(name)
+            else:
+                good.append((x,vals))
+        mat = [[pow(x,i,p) for i in range(k)] for x,vals in good[:k]]
+        columns = [modular_system([row+[vals[j]] for row,(x,vals) in zip(mat,good)],p) for j in range(20)]
+        frame = bytes(v for row in zip(*columns) for v in row)
+        i,size = frame[:2]
+        check(zlib.crc32(frame[:2+size])==int.from_bytes(frame[2+size:6+size],'big'),'Frame CRC')
+        chunks[i] = frame[2:2+size].decode()
+    return ''.join(chunks[i] for i in range(len(chunks)))+'|'+csv(sorted(bad))
+routes[3] = rack
+
+def weaves(card, calibration, *files):
+    initial = [Counter(r['observations']).most_common(1)[0][0]
+               for r in sorted(calibration['witnesses'], key=lambda r: r['index'])]
+    chunks = {}
+    for f in files:
+        data = base64.b64decode(f['base64'])
+        crc, size, parent = struct.unpack('>IHB', data[:7])
+        counts, positions = data[7::2], data[8::2]
+        if len(counts)!=len(positions) or sum(counts)!=size or 0 in counts or max(positions)>=len(initial):
+            continue
+        table, column = initial[:], []
+        for count, pos in zip(counts, positions):
+            for _ in range(count):
+                table.insert(0, table.pop(pos))
+                column.append(bytes([table[0]]))
+        # Invert cyclic BWT by reconstructing all sorted rotations.
+        rows = [b''] * size
+        for _ in range(size):
+            rows = sorted(a+b for a,b in zip(column, rows))
+        for row in rows:
+            if row[:2].isdigit() and row[2:3]==b'|' and zlib.crc32(row)==crc:
+                chunks[int(row[:2])] = (row[3:], crc, parent)
+    crc = 0
+    message = b''
+    for i in range(card['parts']):
+        chunk, current, parent = chunks[i]
+        check(parent == crc & 255, 'Wrong parent CRC')
+        message += chunk
+        crc = current
+    check(crc==card['terminal_crc32'], 'Wrong final CRC')
+    check(hashlib.sha256(message).hexdigest()==card['archive_sha256'], 'Archive mismatch')
+    return message.decode('ascii')
+routes[4] = weaves
+
+def clocks(d):
+    devices = sorted({r['device'] for r in d['calibration']})
+    params = {}
+    lo,hi = d['step_period_bounds']
+    for name in devices:
+        points = [(r['reference'],r['raw']) for r in d['calibration'] if r['device']==name]
+        for g,p in product(d['gain_options'],range(lo,hi+1)):
+            b,votes = Counter(y-g*t-t//p for t,y in points).most_common(1)[0]
+            if votes==len(points)-d['bad_per_device']:
+                params[name] = g,b,p
+    def time(r):
+        g,b,p = params[r['device']]
+        value = r['raw']-b
+        t = (value*p+g*p)//(g*p+1)
+        check(g*t+t//p==value,'Clock mismatch')
+        return t
+    return csv(r['id'] for r in sorted(d['events'],key=time))+'|'+';'.join(k+':'+csv(params[k]) for k in devices)
+routes[5] = clocks
+
+def convolution(c,d):
+    training = []
+    for r in d['training']:
+        x = 0
+        out, = [v for k,v in r.items() if k!='input']
+        for i,b in enumerate(r['input']):
+            x = ((x<<1)|int(b))&31
+            training.append((x,out[3*i:3*i+3]))
+    masks,pol = [],[]
+    for j in range(3):
+        errors,m,p = min((sum(((x&m).bit_count()^p)&1!=int(out[j]) for x,out in training),m,p)
+                         for m,p in product(range(1,32),range(2)))
+        masks.append(m)
+        pol.append(p)
+    symbols = [int(''.join(str(((x&m).bit_count()^p)&1) for m,p in zip(masks,pol)),2) for x in range(32)]
+    dp = {0:(0,0)}
+    for i in range(0,len(c['encoded']),3):
+        s = int(c['encoded'][i:i+3],2)
+        nxt = {}
+        for state,(cost,path) in dp.items():
+            for b in (0,1):
+                x = state*2+b
+                value = cost+(s^symbols[x]).bit_count(),path*2+b
+                nxt[x&15] = min(nxt.get(x&15,value),value)
+        dp = nxt
+    raw = (dp[0][1]>>4).to_bytes(c['payload_bytes'],'big')
+    check(zlib.crc32(raw[:-4])==int.from_bytes(raw[-4:],'big'),'Convolution CRC')
+    return raw[:-4].decode()+'|'+csv(masks)+'|'+''.join(map(str,pol))
+routes[6] = convolution
+
+def channel(d):
+    dp = {d['start']:(0,'')}
+    for o in d['observations']:
+        dp = {j:min((cost+d['transition_cost'][i][j]+d['emission_cost'][j][o],s+c)
+                    for i,(cost,s) in dp.items()) for j,c in enumerate(d['states'])}
+    cost,s = dp[d['terminal']]
+    return f'{cost}|{s}'
+routes[7] = channel
+
+def copies(ins):
+    size, alphabet = ins['original_length'], ins['alphabet']
+    def delete(s):
+        for i in range(len(s)):
+            yield s[:i]+s[i+1:]
+    def aligns(s,t):
+        short, long = sorted([s,t], key=len)
+        return any(sum(a!=b for a,b in zip(short,u))<=1 for u in delete(long))
+    def recover(r):
+        sample = max(r['copies'], key=len)
+        if len(sample)>size:
+            templates = delete(sample)
+        else:
+            templates = (sample[:i]+c+sample[i:] for i in range(size) for c in alphabet)
+        for t in templates:
+            for j in range(size):
+                for c in alphabet:
+                    s = t[:j]+c+t[j+1:]
+                    if zlib.crc32(s.encode())==r['crc32'] and all(aligns(s,u) for u in r['copies']):
+                        return s
+        raise ValueError('Missing original inscription')
+    return ''.join(recover(r) for r in sorted(ins['records'], key=lambda r:r['index']))
+routes[8] = copies
+
+def align(d):
+    from functools import lru_cache
+    a,b = d['first'],d['second']
+    @lru_cache(None)
+    def best(i,j):
+        def option(op,cost,x,y):
+            v,s = best(x,y)
+            return v+cost,op+s
+        choices = []
+        if i<len(a):
+            choices.append(option('D',d['deletion'][a[i]],i+1,j))
+        if j<len(b):
+            choices.append(option('I',d['insertion'][b[j]],i,j+1))
+        if i<len(a) and j<len(b):
+            choices.append(option('M',d['substitution'][a[i]][b[j]],i+1,j+1))
+        return min(choices,default=(0,''))
+    cost,s = best(0,0)
+    return str(cost)+'|'+s
+routes[9] = align
+
+def circular(d):
+    p = d['p']
+    n = len(d['target'][0])
+    def shifts(y):
+        return [[y[(i-j)%n] for j in range(n)] for i in range(n)]
+    rows = [row+[v] for x,y in d['probes'] for row,v in zip(shifts(y),x)]
+    inv = modular_system(rows,p)
+    return bytes(sum(a*b for a,b in zip(inv,row))%p for y in d['target'] for row in shifts(y)).rstrip(b'\0').decode()
+routes[10] = circular
+
+def positions(d):
+    p,k,t = d['p'],12,9
+    coords = {((x*x+17*x+9)%p,(x**3+3*x)%p):x for x in range(1,101)}
+    rows = []
+    for a,b,y in d['shares']:
+        x = coords[a,b]
+        powers = [pow(x,i,p) for i in range(k+t)]
+        rows.append(powers+[-y*v%p for v in powers[:t]]+[y*powers[t]%p])
+    loc = modular_system(rows,p)[k+t:]+[1]
+    good = [row[:k]+[y] for row,(a,b,y) in zip(rows,d['shares']) if poly(loc,coords[a,b],p)]
+    return csv(modular_system(good,p))
+routes[11] = positions
+
+def adjacent(d):
+    inverse = {z:y for x,y,z in d['probes']}
+    return csv(inverse[t] for t in d['target'])
+routes[12] = adjacent
+
+def base32_records(card,records):
+    mapping = {}
+    for ex in card['examples']:
+        ref = base64.b32encode(bytes.fromhex(ex['raw'])).decode().rstrip('=')
+        mapping.update(zip(ex['encoded'],ref))
+    parts = {}
+    for r in records:
+        s = r['content']
+        if zlib.crc32(s.encode())==r['crc32']:
+            parts[r['order']] = s
+    text = ''.join(parts[k] for k in sorted(parts)).translate(str.maketrans(mapping))
+    raw = base64.b32decode(text+'='*(-len(text)%8))
+    check(hashlib.sha256(raw).hexdigest()==card['archive_sha256'],'Base32 mismatch')
+    return raw[256:304].decode()
+routes[13] = base32_records
+
+def planes(card,*files):
+    raw = bytearray(card['size'])
+    for j,e in enumerate(files):
+        _,i,flip = min((sum(((a>>i)^(b>>j)^f)&1 for a,b in card['samples']),i,f)
+                       for i,f in product(range(8),range(2)))
+        pos = 0
+        for bit,count in struct.iter_unpack('<BI',base64.b64decode(e['base64'])):
+            for k in range(pos,pos+count):
+                raw[k] |= (bit^flip)<<i
+            pos += count
+    check(hashlib.sha256(raw).hexdigest()==card['archive_sha256'],'Plane mismatch')
+    return raw[256:304].decode()
+routes[14] = planes
+
+def scan(d):
+    raw = base64.b64decode(d['image'])
+    chain = {}
+    for i in range(3,len(raw)-42):
+        if raw[i-3:i]!=bytes.fromhex('9d5352'):
+            continue
+        end = i+23+raw[i+22]
+        digest = raw[end:end+16]
+        if hashlib.sha256(raw[i:end]).digest()[:16]!=digest:
+            continue
+        if zlib.crc32(raw[i:end+16])==int.from_bytes(raw[end+16:end+20],'big'):
+            chain[digest] = raw[i+6:i+22],raw[i+23:end]
+    head = bytes.fromhex(d['terminal'])
+    parts = []
+    while head!=bytes(16):
+        head,part = chain[head]
+        parts.append(part)
+    return b''.join(reversed(parts)).decode()
+routes[15] = scan
+
+def frames(d):
+    def valid(b):
+        return zlib.crc32(b[:-4])==int.from_bytes(b[-4:],'little')
+    groups = defaultdict(dict)
+    for page in map(bytes.fromhex,d['pages']):
+        if valid(page):
+            groups[page[:4],page[5]][page[4]] = page[6:-4]
+    chain = {}
+    for (ident,n),pieces in groups.items():
+        if len(pieces)!=n:
+            continue
+        f = b''.join(pieces[i] for i in range(n))
+        if valid(f) and hashlib.blake2s(f[:22],digest_size=12).digest()==f[22:34]:
+            chain[f[22:34]] = f[2:14],f[14:22]
+    head = bytes.fromhex(d['terminal'])
+    parts = []
+    while head!=bytes(12):
+        head,part = chain[head]
+        parts.append(part)
+    return b''.join(reversed(parts)).decode()
+routes[16] = frames
+
+def run(path):
+    answer,book = read_capture(path)
+    for n in range(1,len(book['pages'])+1):
+        page = read_page(book,n,answer)
+        if n==len(book['pages']):
+            return page
+        d = json.loads(page)
+        fn = routes[n]
+        answer = fn(*(e.get('json',e) for e in d['evidence']))
+        print(f'Page {n:02d}  {fn.__name__}')
+
+if __name__ == '__main__':
+    path = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('WLF_Courier_Intercept.pcap')
+    flag = run(path)
+    check(flag.startswith('BYPASS_CTF{') and flag.endswith('}'), 'Unexpected final record')
+    print(flag)

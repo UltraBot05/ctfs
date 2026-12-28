@@ -1,0 +1,4 @@
+{
+ "record": "Frozen Recurrence",
+ "specification": "Each independent experiment starts with eleven exact seed values, oldest first, then evolves according to one common linear recurrence modulo the stated prime. The recurrence multiplies prior values newest-first by eleven unknown coefficients. Exactly one of the seven post-seed recorded values per trace is altered in the observation log; it does not affect real recurrence evolution. Identify the recurrence and predict 32 subsequent samples for the new exact seed.\n\nCanonical answer: eleven recurrence coefficients, newest first and comma-separated, `|`, then the 32 forecast residues in chronological order, comma-separated."
+}

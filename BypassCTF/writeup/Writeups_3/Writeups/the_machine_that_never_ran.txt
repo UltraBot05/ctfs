@@ -1,0 +1,58 @@
+THE MACHINE THAT NEVER RAN - how to get the flag yourself
+==========================================================
+
+IDEA
+----
+The program shows a starting tray and asks for the tray after 7 turns.
+To check your answer, it must first work out the right tray ITSELF.
+So we do not need to work out the gears. We pause the program after it
+has done the work, just before it compares, and read its answer.
+
+YOU NEED
+--------
+Linux (or WSL on Windows), 64-bit Intel/AMD, and gdb:
+    sudo apt install gdb binutils
+
+STEP 1 - Look at the program
+----------------------------
+    chmod +x the-machine
+    file the-machine        -> 64-bit, static, stripped (no function names)
+    ./the-machine           -> shows the starting tray and asks for 5 lines
+
+STEP 2 - Find where it compares
+-------------------------------
+    objdump -d -M intel the-machine | less
+
+Near address 0x100344c there are five "call 0x1006fa0" in a row, each with
+length 6. That is 5 rows x 6 characters: your rows against the correct rows.
+The first of these calls is at 0x100344c. The correct rows are stored at
+rbp-0x50, -0x49, -0x42, -0x3b and -0x34 (7 bytes each: 6 chars + end byte).
+
+STEP 3 - Read the answer from memory
+------------------------------------
+The program reads 5 lines before comparing, so give it any 5 junk lines:
+
+    printf 'A\nB\nC\nD\nE\n' > junk
+    gdb -batch -ex 'break *0x100344c' -ex 'run < junk' \
+        -ex 'x/s $rbp-0x50' -ex 'x/s $rbp-0x49' -ex 'x/s $rbp-0x42' \
+        -ex 'x/s $rbp-0x3b' -ex 'x/s $rbp-0x34' ./the-machine
+
+You will see:
+    100331
+    301132
+    22303.
+    222210
+    3010.0
+
+STEP 4 - Get the flag
+---------------------
+    printf '100331\n301132\n22303.\n222210\n3010.0\n' | ./the-machine
+
+FLAG
+----
+    BYPASS_CTF{the_machine_that_never_ran_remembers_who_moved_first}
+
+WHY YOU CAN'T JUST PULL THE FLAG OUT WITH "strings"
+---------------------------------------------------
+The flag is scrambled. The key to unscramble it is made from the tray you
+type in, so only the correct tray gives a readable flag.

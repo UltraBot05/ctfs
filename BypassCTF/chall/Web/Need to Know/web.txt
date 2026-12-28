@@ -1,0 +1,8 @@
+Need To Know
+250
+Author: devjr
+A regional ops dashboard that a few teams use to keep tabs on fleet status day to day. The page itself is tidy -- a couple of stat tiles, nothing more. But browsers these days are handed a lot more than what actually gets drawn on screen, and not everyone who built this remembered that.
+
+Somewhere in what your browser already downloaded is a function this dashboard would rather you not call yourself.
+
+Need To Know https://16.178.198.97:8445/

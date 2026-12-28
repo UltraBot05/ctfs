@@ -1,0 +1,4 @@
+{
+ "record": "Interaction Ghost",
+ "specification": "A fictional instrument has an integer intercept, six integer affine coefficients and exactly one nonzero pairwise interaction between two distinct input features. All eight coefficients lie within the indicated symmetric bound. Fourteen output samples are false. Neither the feature pair nor the coefficients are known. Find the unique model and all false row IDs.\n\nCanonical answer: two zero-based feature indices ascending comma-separated, `|` the intercept, six linear coefficients in feature order and final interaction coefficient comma-separated, `|` bad IDs sorted and comma-separated."
+}

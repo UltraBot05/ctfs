@@ -1,0 +1,281 @@
+# The Shifting Transmission — CTF Writeup
+
+**Category:** Forensics / Classical crypto (rotating Polybius square)
+**Points:** 150
+**Author:** 4N5H-007
+**Flag:** `BYPASS_CTF{ashes_remember_every_footstep_through_the_snow}`
+
+> The decrypted message reads: *"ashes remember every footstep through the snow."*
+
+---
+
+## 0. TL;DR (the whole thing in 7 lines)
+
+1. The challenge is an `.avi` video. **Nothing is hidden in the container** — the whole
+   puzzle is shown *on screen*, frame by frame.
+2. Extract every frame. You get **3 instruction screens** + **10 "exposure" grids**
+   (each a damaged, possibly-rotated 5×5 letter grid) + a **final transmission** screen.
+3. The instructions say: there is **one keyed 5×5 master** alphabet. **8 "states"** are
+   that master with its **rows shuffled** by a fixed rule (**columns never move**).
+4. The 10 exposures are partial snapshots of states; **2 are corrupted**. An amber notch
+   marks the original top-left; if it's missing you must infer the rotation.
+5. Because columns never move, **a letter's column is the same in every state** — that's
+   the constraint that lets you rebuild the master from the partial grids.
+6. Rebuild the master, generate the 8 states, and decrypt the 40-symbol transmission
+   (cipher = "down 1 row, right 1 column, wrap"; so decrypt = "up 1, left 1").
+7. Split the 40 letters by the given word lengths, lowercase, join with `_` → flag.
+
+Everything below is reproducible with `ffmpeg` + Python 3 (`Pillow`, `numpy`).
+
+---
+
+## 1. Look at the file
+
+```bash
+ffprobe The_Shifting_Transmission.avi
+# -> 720x405, 12 fps, Motion JPEG, 780 frames, 65 s
+```
+
+Check the container for hidden/appended data (like a classic trailing-ZIP trick):
+
+```python
+import struct
+d = open("The_Shifting_Transmission.avi","rb").read()
+# walk RIFF chunks: hdrl, movi, idx1 ... nothing extra, no trailing bytes
+# JPEG frame count:
+print(d.count(b'\xff\xd8\xff'))   # 780 -> one SOI per frame, nothing embedded
+```
+
+Result: a totally normal AVI. **The payload is purely visual.** So extract the frames:
+
+```bash
+ffmpeg -i The_Shifting_Transmission.avi f_%04d.png
+```
+
+---
+
+## 2. Find the distinct scenes
+
+780 frames, but only ~14 distinct "screens" (each shown for a few seconds). Cluster by
+frame-to-frame difference:
+
+```python
+import glob, numpy as np
+from PIL import Image
+files = sorted(glob.glob("f_*.png"))
+small = [np.asarray(Image.open(f).convert("L").resize((32,18)), float) for f in files]
+diffs = [np.mean(np.abs(small[i]-small[i-1])) for i in range(1,len(small))]
+# split wherever diff is large -> scene boundaries
+```
+
+> **Gotcha that nearly cost me the solve:** two *different* screens can land in one
+> "scene" if a fade makes the coarse thumbnail match. A long text segment actually
+> contained a **second instruction screen**, and another long segment hid the **10th
+> exposure**. Fix: also diff just the *center grid region*, and sample several frames
+> inside every long segment. Don't trust one representative frame per scene.
+
+The scenes, in order:
+- Title card
+- **RECOVERY PROTOCOL** (instructions #1)
+- **OPERATOR LOG / ROW SEQUENCE** (instructions #2)  ← easy to miss
+- Exposures: **G9, M1, W2, Q3, H5**  ← H5 hid at the end of a long segment
+- **OPERATOR LOG / TRANSMISSION** (instructions #3)
+- Exposures: **K6, F2, B7, C3, D8**
+- **FINAL TRANSMISSION** (the ciphertext)
+
+---
+
+## 3. Read the three instruction screens
+
+**RECOVERY PROTOCOL:**
+- 10 exposures / 8 genuine states. **Two exposures are corrupted.**
+- One 5×5 master / **I and J share I**.
+- Blank cells = erased letters. Do not alter any visible letter.
+- **Amber notch = original top-left.** If notch lost, infer orientation.
+- Each master symbol appears once. Select one consistent eight-state cycle.
+
+**OPERATOR LOG / ROW SEQUENCE** (how the 8 states are made):
+- Begin with a keyed 5×5 alphabet (this is **state 1 = the master**).
+- First row walks down four times, swapping with the row directly below.
+- Then the new top row walks down three times (same adjacent swaps).
+- **Start + seven moves = eight states. Columns never move.**
+
+**OPERATOR LOG / TRANSMISSION** (the cipher):
+- Five letters per state, in order.
+- To encipher: **move one row down and one column right. Wrap at every edge.**
+- After state eight, return to the first. The transmission follows the full cycle.
+
+**FINAL TRANSMISSION** (the target):
+```
+RELAY OUTPUT / 40 SYMBOLS
+QYUOY XOFOF ROXOG FXPSK NFYFO IFWCN KEUFU OVAKN
+WORD LENGTHS: 5-8-5-8-7-3-4
+LOWERCASE / JOIN WORDS WITH _
+```
+40 symbols = 8 groups of 5 = one group per state.
+
+---
+
+## 4. The two key facts that make this solvable
+
+**Fact A — the 8 states are just row-shuffles of the master.**
+Start with rows `[0,1,2,3,4]` and apply adjacent swaps (swap a row with the one below):
+
+```
+swap(0,1), swap(1,2), swap(2,3), swap(3,4),   # original row 0 "walks down" 4x
+swap(0,1), swap(1,2), swap(2,3)               # new top row walks down 3x
+```
+
+That gives these row orders (which master row sits in each state row):
+
+| state | row order |
+|-------|-----------|
+| 1 | 0 1 2 3 4 |
+| 2 | 1 0 2 3 4 |
+| 3 | 1 2 0 3 4 |
+| 4 | 1 2 3 0 4 |
+| 5 | 1 2 3 4 0 |
+| 6 | 2 1 3 4 0 |
+| 7 | 2 3 1 4 0 |
+| 8 | 2 3 4 1 0 |
+
+**Fact B — columns never move.** So for any state, column *c* contains exactly the
+master's column *c* letters (just reordered vertically). Therefore **a letter's column
+is invariant across all states.** This is what lets us merge 10 partial grids into one
+master without ever seeing a full state.
+
+---
+
+## 5. Read the 10 exposures (letters + notch)
+
+Transcribe each grid (`.` = blank). Also record the **amber notch** corner (detect
+orange pixels — high R, low B — just outside a grid corner), or `LOST`:
+
+```
+G9 (notch BL)   Z..W. / .E... / G...C / ..... / .B...
+M1 (lost)       ..B.. / .R... / C.... / I...H / .....
+W2 (lost)       ..... / ....N / ..... / ....L / ..XVK
+Q3 (notch BL)   ...O. / ...T. / .X.V. / .P... / L....
+H5 (lost)       ..B.. / ...A. / C..G. / .T..M / ...Z.
+K6 (lost)       ...N. / ..... / ...C. / .E... / ..ZF.
+F2 (notch BL)   .Z... / ..... / ...QP / ...D. / ...B.
+B7 (lost)       ..... / M..I. / ..... / S.... / ..B.V
+C3 (lost)       O.... / .E... / Z.... / ...V. / ...YN
+D8 (notch TL)   ....Z / ....U / .V... / S.... / ....F
+```
+
+> Tip: don't eyeball the columns. Slice the grid into 5×5 and compute the bright-pixel
+> fraction per cell to get the exact filled-cell mask, then read the letter at each
+> filled cell from a zoomed crop. It's easy to be off by one column otherwise.
+
+**Orientation:** the letters are always drawn upright, so "rotation" just means the
+*cell coordinates* are rotated — you remap positions so the notched corner becomes the
+top-left. Rotating the grid `k` quarter-turns clockwise sends old `(r,c)` to:
+
+```
+k=0:(r,c)   k=1:(c,4-r)   k=2:(4-r,4-c)   k=3:(4-c,r)
+```
+
+Which `k` brings a corner to top-left: **TL→0, BL→1, BR→2, TR→3.**
+For a `LOST` notch, try all four and let the constraints pick the right one.
+
+---
+
+## 6. Rebuild the master (constraint search)
+
+For each exposure, each allowed rotation `k`, and each state `s`, every visible letter
+implies a master cell: a letter seen at oriented position `(i,c)` in state `s` means
+
+```
+master[ row_order[s][i] ][ c ] = letter
+```
+
+Now backtrack: assign each of the 8 states to a distinct exposure + orientation so that
+all implied master cells agree (no cell holds two letters, no letter in two cells). The
+2 exposures that never fit are the corrupted ones.
+
+```python
+PERMS = {1:[0,1,2,3,4],2:[1,0,2,3,4],3:[1,2,0,3,4],4:[1,2,3,0,4],
+         5:[1,2,3,4,0],6:[2,1,3,4,0],7:[2,3,1,4,0],8:[2,3,4,1,0]}
+def rot(r,c,k):           # k clockwise quarter turns
+    for _ in range(k): r,c = c, 4-r
+    return r,c
+# for each exposure build (k,s) -> list of (master_row, master_col, letter)
+# then DFS over states 1..8 assigning distinct exposures, merging into one master dict.
+```
+
+This yields **exactly one** fully-filled, conflict-free master:
+
+```
+N Y C I F
+K V X M W
+L A G H Z
+B D Q E U
+S R P T O
+```
+
+(25 distinct letters, J folded into I.) The corrupted exposures turn out to be **Q3**
+and **B7**. The genuine mapping is:
+
+```
+state1=C3  state2=K6  state3=F2  state4=W2
+state5=H5  state6=M1  state7=D8  state8=G9
+```
+
+---
+
+## 7. Decrypt the transmission
+
+Build each state (master with rows reordered per the table), then for each 5-letter
+group use its state's grid. The encipher rule was "down 1, right 1 (wrap)", so to
+**decipher** go **up 1 row, left 1 column (wrap)**:
+
+```python
+master = ["NYCIF","KVXMW","LAGHZ","BDQEU","SRPTO"]
+M = [list(r) for r in master]
+def state(s): p=PERMS[s]; return [M[p[i]] for i in range(5)]
+def decrypt(group, s):
+    g = state(s); loc = {g[r][c]:(r,c) for r in range(5) for c in range(5)}
+    out = ""
+    for ch in group:
+        r,c = loc[ch]
+        out += g[(r-1)%5][(c-1)%5]
+    return out
+
+cipher = ["QYUOY","XOFOF","ROXOG","FXPSK","NFYFO","IFWCN","KEUFU","OVAKN"]
+pt = "".join(decrypt(g, i+1) for i,g in enumerate(cipher))
+# -> ASHESREMEMBEREVERYFOOTSTEPTHROUGHTHESNOW
+```
+
+Split by word lengths `5-8-5-8-7-3-4`, lowercase, join with `_`:
+
+```
+ASHES REMEMBER EVERY FOOTSTEP THROUGH THE SNOW
+```
+
+```
+BYPASS_CTF{ashes_remember_every_footstep_through_the_snow}
+```
+
+---
+
+## 8. How to reproduce from scratch
+
+1. `ffmpeg -i The_Shifting_Transmission.avi f_%04d.png`
+2. Cluster frames into scenes (and re-check long segments) to find the 3 instruction
+   screens, the 10 exposure grids, and the final transmission.
+3. Transcribe each 5×5 grid + its notch corner (pixel-verify the filled cells).
+4. Encode the state row-orders (Section 4) and the rotation map (Section 5).
+5. Run the backtracking search (Section 6) → unique master + the 2 corrupt plates.
+6. Decrypt the 8 groups (Section 7), split by the word lengths, format the flag.
+
+---
+
+## 9. Why this one is nice
+
+It's a self-contained classical-crypto puzzle dressed as "corrupted surveillance
+footage." The clever bit is **columns never move**: that single invariant turns ten
+sparse, half-erased, randomly-rotated grids into an over-determined system with exactly
+one solution — and it quietly exposes the two fakes at the same time.
+
+*"Ashes remember every footstep through the snow."*

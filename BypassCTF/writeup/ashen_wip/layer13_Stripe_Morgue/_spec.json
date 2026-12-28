@@ -1,0 +1,4 @@
+{
+ "record": "Stripe Morgue",
+ "specification": "A fictional rack stored independent polynomial-coded stripes over the specified prime. Shards have a ten-byte ASCII grouping tag, a one-byte evaluation coordinate, and twenty big-endian unsigned 16-bit residues. Record filenames are shard IDs. One evaluation coordinate per group is missing and two surviving shards per group contain different residues in every column. Recovered polynomial coefficients in each group are eight rows of twenty bytes, constant first; concatenate rows. Frame contains zero-based logical chunk index, one-byte length, that many ASCII characters, big-endian CRC32 of index+length+characters, then zero padding. Restore all chunks in logical order and identify corrupt surviving shard IDs.\n\nCanonical answer: all chunk text concatenated, `|`, bad shard IDs sorted ascending and comma-separated."
+}

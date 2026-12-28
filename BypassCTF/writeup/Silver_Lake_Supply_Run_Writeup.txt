@@ -1,0 +1,46 @@
+Silver Lake Supply Run (Miscellaneous) — Writeup
+Flag: BYPASS_CTF{0n3_m0r3_m1l3_83f0r3_d4wn}
+
+Given: Silver_Lake_Supply_Run.txt (one JSON). Solvers are in silver_lake_solvers/: copy the challenge file there as ch.json and run drv-based s1..s43.py, then a0/a1.py and b1..b18.py in order (each writes the next page as pN.json / wN.json).
+
+STAGE 1 — 43 dockets (drv.py, s1.py..s43.py)
+  key_n  = SHA256(json.dumps(prev_answer, separators=(',',':')))
+  stream = BLAKE2s(nonce || u32be(counter), key=key_n), 32-byte blocks; XOR the hex ciphertext.
+  Each page carries SHA256(plaintext), so a wrong answer fails right away.
+  W01 two-courier grid DP [537,4]; W02 tree knapsack [689,64]; W03 fuel+voucher Dijkstra [3,4];
+  W04 periodic departures + permit [63,1]; W05 alternating-colour checkpoints 88; W06 edit distance with counts [43,27];
+  W07 lot-sizing inventory; W08 spanning tree with 4 red edges [104,...]; W09 crew assignment with quota;
+  W10 adjacent-swap sort; W11 grid independent set; W12 balanced cut; W13 affine range updates; W14 crew cooldowns 420;
+  W15 sparse alignment; W16 affine matrix power; W17 alternating linear extensions 70180; W18 min-max partition;
+  W19 interval cover; W20 tree path queries; W21 path with exactly 8 turns; W22 multi-choice knapsack;
+  W23 Grundy heaps; W24 circular partition; W25 marked Hamiltonian cycle; W26 min-cost flow 171;
+  W27 absorbing Markov chain (fractions); W28 forbidden-substring count (matrix power); W29 portal route;
+  W30 tree independent set of size k; W31 SCC condensation; W32 modular windows; W33 deadline scheduling;
+  W34 domino placement; W35 squared-sum partition; W36 3-median on a tree; W37 no-3-in-a-row path;
+  W38 alignment with swaps 94; W39 offline connectivity (schedule = order of edge indices); W40 quota assignment;
+  W41 stamp-mask Dijkstra; W42 knapsack frontier; W43 5 cheapest simple paths -> page 44 = archive token.
+
+STAGE 2 — sealed archive
+  key = SHA256(token); stream = HMAC-SHA256(key, nonce||u32be ctr); XOR, zlib -> 129686-byte text (sha256 matches).
+  Line 1 JSON: 57-layer dispatch graph. Max reward within budget 228, lexicographically smallest node path,
+  read the destination glyph per layer -> DISPATCH-49B3DB2155283054E44965D0376B2853CB38D65D00662998.
+  Each record: SHAKE256('WS' || u32be(seq) || prev), XOR base85 body, zlib. prev = the record's case answers joined by '\n'.
+  R1 invented-language glosses (affix segmentation) + stable matching with minimum cost
+  R2 polyomino exact cover (x.y = col.row, IDs sorted) + itinerary with precedence
+  R3 lexicographically smallest alignment + 11-site QAP (branch and bound)
+  R4 postfix opcode bijection (5 faults) + killer-style Latin square
+  R5 fixed-point pendulum (0-based ticks, k=0) + two-task crew/rig schedule
+  R6 subset-sum by class (meet in the middle) + job shop, lexicographically smallest dispatch
+  R7 constant-acceleration track + Viterbi
+  R8 Mealy decode + quota-constrained bisection
+  R9 axis permutation/sign/offset matching + 4-colouring at minimum cost
+  R10 Reed-Solomon over F65537 (RANSAC) + recurrence of order 11 with one fault per trace
+  R11 Mealy table inferred from compound traces (2nd emission noisy) + 3-D knapsack
+  R12 ultrametric tree (mode of 7 readings) + seating ('before' = a earlier than b, 'gap' = distance >= value)
+  R13 weighted CYK (leaf serialised as X(t)) + 24x24 nonogram with erased runs
+  R14 graph from noisy probe sums (RANSAC per channel) + gate schedules and constrained DAG route
+  R15 composed affine maps over F65537 + quadratic Boolean S-box (GF(2) RANSAC)
+  R16 minimum-weight polygon triangulation + keys/doors/switch maze (time 100)
+  R17 reversible VM: opcode bijection + export permutation + integer square-lift inversion
+  R18 mixed radix with permuted digits + 34-choose-15 subset (meet in the middle)
+  R19 plaintext = flag.

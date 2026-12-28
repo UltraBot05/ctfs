@@ -1,0 +1,4 @@
+{
+ "record": "State Echo",
+ "specification": "An offline finite-state encoder emits one byte per input symbol and updates its hidden state. Its behavior is deterministic for each (state,input). There are no individual transition traces. The compound calibration includes repetitions where some second emitted bytes are wrong; all first emissions are trusted. Outputs for the four inputs are distinct within each state, and each state has a different output signature. Infer the complete Mealy transition table by comparing compound experiments and reconstruct the recorded input string. The final state and CRC are trusted.\n\nCanonical answer: the complete input stream, followed by `|` and lowercase SHA-256 of the transition table serialized as newline-separated `state,input,output,nextstate` records (state ascending, input alphabet order, decimal output, no final newline)."
+}

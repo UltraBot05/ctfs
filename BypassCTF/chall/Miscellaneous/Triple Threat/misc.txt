@@ -1,0 +1,9 @@
+100
+Author: devjr
+Triple Threat — three arcade machines, one crown. Clear all three games in order (Buggy Racing → Ravi Follows → Rhythm Master) and the full flag assembles itself on the final win.
+
+Every machine must be genuinely beaten — no shortcuts, nothing to inspect but your own skill. Your run is yours alone; progress never leaks between teams.
+
+Flag format: BYPASS_CTF{...}
+
+https://games.isdf.tech

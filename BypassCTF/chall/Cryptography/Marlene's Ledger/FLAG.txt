@@ -1,0 +1,1 @@
+BYPASS_CTF{m3rcy_w45_n3v3r_4_num83r}

@@ -1,0 +1,4 @@
+{
+ "record": "Resonance Kernel",
+ "specification": "A fictional discrete filter adds an unknown constant bias to a nine-tap weighted sum. Calibration stimuli are listed from newest sample to oldest sample. Nine of the calibration readings were replaced. The newest coefficient equals one, and all coefficients and bias are bounded as specified. The capture is a circularly rotated recording of the successive causal outputs for ASCII message samples; the eight history samples precede the start of the message. Recover the kernel, bias and chronological rotation, then invert the filter and validate the ASCII message by its CRC.\n\nCanonical answer: the complete message, `|`, the nine newest-first coefficients plus bias, comma-separated."
+}

@@ -1,0 +1,224 @@
+# Pittsburgh Checkpoint - Writeup
+
+**CTF:** BYPASS CTF
+**Category:** Reverse Engineering
+**Points:** 150
+**Author:** jasuskixd
+**Flag:** `BYPASS_CTF{7h3_8r0k3n_9473_r3m3m83r5}`
+
+Given: `Pittsburgh_Checkpoint.cvm`. Scripts: `Pittsburgh Checkpoint/`.
+
+## TL;DR
+
+1. The file is a made-up VM (`CVM9`). Work out its opcodes from the recorded snapshots and run all 27 programs.
+2. The hash of the final states decrypts the archive. Inside is a second VM (`CVM3`) with a program and its final memory.
+3. Run that program backwards to get a `DISPATCH-...` string.
+4. That string opens a chain of 17 stages. Stages 1-16 have two puzzles each, and the answers key the next stage. Stage 17 is the flag.
+
+## 1. File layout
+
+```text
+"CVM9"            magic
+u32 LE            JSON length (205,630)
+JSON              instruction semantics, calibrations, programs, archive info
+15,552 bytes      bytecode: 9 modules x 3 programs x 96 words
+300,938 bytes     encrypted archive
+```
+
+Each word is 6 bytes: opcode, a, b, c, then a 16-bit little-endian immediate. The machine has 8 registers and 16 memory cells, all 16-bit. The JSON gives the meaning of all 16 operations, but not their opcode numbers. Each module uses its own numbers.
+
+## 2. CVM9 controller (s0.py)
+
+### Register map
+
+```text
+logical index = position of the register's fingerprint in logical_register_fingerprints
+```
+
+Why: `physical_probe` lists each physical register code with its fingerprint, so the two lists join directly.
+
+### Opcode map
+
+```text
+candidates[opcode] = operations that turn "before" into "after"
+                     in every calibration using that opcode
+```
+
+Why: each module has 64 before/after snapshots of a single instruction. Any operation that disagrees with one snapshot is ruled out. One operation is left for each of the 16 opcodes in all 9 modules.
+
+### Token
+
+```text
+token = SHA256(compact JSON of the 27 final [registers, memory, pc])
+```
+
+Run each program until PC reaches 96, in module then program order. The token is:
+
+```text
+2b8810c49ae0c9006777d5cf3a5b588e5004806e125e67a5b79ff304282f1de2
+```
+
+### Decrypting the archive
+
+```text
+key    = SHA256(token as ASCII)
+stream = HMAC-SHA256(key, nonce || u32be(counter)), counter from 0
+plain  = zlib_inflate(archive XOR stream)
+```
+
+The output is 304,122 bytes and matches the SHA-256 in the JSON.
+
+## 3. CVM3 machine (chain.py)
+
+The decrypted file is a list of chunks with big-endian lengths:
+
+```text
+HEAD   text description: 80 byte cells, 7 operations
+ASMB   48 samples of logical -> physical instructions
+TRCE   100 traces: memory before, instructions, exported memory after
+PROG   6,500 instructions
+TERM   exported memory after PROG
+ARCI   JSON describing the stage chain
+ARCV   17 ciphertexts
+```
+
+### Instruction encoding
+
+```text
+physical = (a XOR 0x84, b XOR 0xF8, opcode XOR 0xCA)
+```
+
+Why: comparing each logical byte with each physical byte over the 48 samples, only these three pairings give a constant XOR. A few samples are damaged, so take the most common value.
+
+### Export map
+
+```text
+export[i] = cell[perm[i]] XOR mask[i]
+```
+
+Why: each trace has only 2-5 instructions, so most cells do not change. For each export slot, the right source cell gives the same XOR in most traces.
+
+### Opcode numbers
+
+```text
+0 ROL   1 XOR   2 XORMIX   3 MUL   4 MIX   5 SWAP   6 ADD
+```
+
+Why: `HEAD` does not give the numbers. Trying all 5,040 orders on the 100 traces, only this one gives 0 wrong cells. The next best gives 82. `fit_opcodes.py` shows this.
+
+### Running it backwards
+
+Undo the export map on `TERM`, then apply the inverse of each instruction from last to first:
+
+```text
+XOR, XORMIX, SWAP   undo themselves
+ADD, MIX            subtract
+ROL                 rotate right
+MUL                 multiply by the inverse of (2b+1) mod 256
+```
+
+Why: every operation is reversible. `2b+1` is odd, so it always has an inverse mod 256.
+
+The starting memory is `CV | length | data | CRC32 | padding`. The CRC32 matches and the data is:
+
+```text
+DISPATCH-83A816B536DFDD9B5F1E01B16335DFB5E8C015769C961B9D
+```
+
+### Stage key
+
+```text
+stream   = SHAKE256("SE" || u32be(stage) || previous)
+plain    = zlib_inflate(ciphertext XOR stream)
+previous = stage 1: the dispatch string
+           after:   the stage's answers joined by LF, no trailing LF
+```
+
+Why this helps: a wrong answer gives garbage that does not inflate, so every stage checks the one before it.
+
+## 4. The 16 puzzle stages (s1.py - s16.py)
+
+The exact answer format is printed in each record. Methods used often:
+
+- **RANSAC**: solve from a small random subset, keep the model that breaks only the stated number of samples.
+- **Opcode fit**: try every opcode-to-operation mapping on the traces, keep the one with 0 mismatches, then run the program backwards.
+
+| Stage | Record | Method |
+|---|---|---|
+| 1 | Weighted Syntax | CYK parse, keep the lowest (cost, tree string) for each span |
+| 1 | Ghost Instrument | RANSAC on sensor A, use sensor B to pick the real model |
+| 2 | Postfix Scriptorium | Try all 720 operator mappings, 5 false results |
+| 2 | Nonlinear Parity | 37 monomials of degree <= 2 per output bit, GF(2) RANSAC |
+| 3 | Rational Refraction | Berlekamp-Welch for a rational function, 12 faults |
+| 3 | Textile Codec | Expand runs of MTF indices, undo MTF and BWT, follow the CRC parent chain |
+| 4 | Sheared Codebook | Bit order and polarity by fewest errors, Hamming(7,4), CRC32 |
+| 4 | Feedback Alphabet | Try period and multiplier, key by majority, then the IV |
+| 5 | Triangular Function | For each output bit, try each product pair and solve over GF(2) |
+| 5 | Packed Oracle | Field order and masks by majority, opcode fit |
+| 6 | Clockwork Oracle | Export map by majority, opcode fit |
+| 6 | Interaction Ghost | RANSAC over all 15 feature pairs, 14 false rows |
+| 7 | Spectrum Card | Tone pairs from training, search start and symbol length, CRC |
+| 7 | Frozen Recurrence | Order-11 recurrence by RANSAC on the first new sample of each trace |
+| 8 | Physical Instruction Bus | Byte order and masks by majority, opcode fit |
+| 8 | Halfword Machine | Opcode fit, 16-bit registers |
+| 9 | Integer Lifts | Subtract c * cell[j]^2 in reverse order |
+| 9 | Adjacent Powers | Columns 2 and 3 are one step apart, so they give the permutation directly |
+| 10 | State Echo | Output table from first emissions, next state by majority on second emissions |
+| 10 | Trellis Echo | Brute force mask + polarity per channel, Viterbi decode |
+| 11 | Noncommuting Operations | Find i, j, a, b for each letter from pairs of probes, run backwards |
+| 11 | Circular Multiplication | Solve the 17-tap kernel mod 257, invert the convolution |
+| 12 | Projection Calc | Trusted totals + 25 random projections, solve, 7 false readings |
+| 12 | Serial Operators | Affine map per letter from pairs of probes, run backwards |
+| 13 | Two Half-Rounds | Read F and G directly from the probes, undo the two XORs |
+| 13 | Interference Spectrum | Branch and bound 4-colouring in lexicographic order |
+| 14 | Network Projection | RANSAC per output channel, each row must be 0/1, matrix must be symmetric |
+| 14 | Resonance Kernel | 9 taps + bias by RANSAC, try 96 rotations, CRC32 |
+| 15 | Latent Channel | Cost-to-go table from the end, then take the smallest valid state each step |
+| 15 | State Bus | Look up (state, output) to get the input and next state |
+| 16 | Clockwork Labyrinth | See below |
+| 16 | Predicate Machine | Opcode fit over the moduli 3, 5, 7, 11, run backwards |
+
+### Clockwork Labyrinth
+
+```text
+state = (row, col, key/door status of a b c, 4 switch bits)
+latest[state] = latest time you can be there and still finish on time
+```
+
+Why: waiting is always allowed, so arriving early is never worse. Dijkstra gives the shortest time, 94. A backward pass gives `latest`. Then pick the first letter of `D L R U W` that keeps `time <= latest`, which gives the lexicographically smallest route.
+
+Stage 17 has no puzzle. It decrypts to:
+
+```text
+BYPASS_CTF{7h3_8r0k3n_9473_r3m3m83r5}
+```
+
+## Traps
+
+- **CVM3 opcodes:** they are not numbered in the order `HEAD` lists them. Using that order still matches most cells in the traces, but the program runs back to garbage.
+- **Stage 1, Ghost Instrument:** the model that fits most of sensor A is the fake one (25 of 48 rows). The real one fits 23. Check against sensor B and the stated bad counts.
+- **Stage 3, Textile Codec:** a run is a repeated MTF *index*, not a repeated character. Each repeat needs its own move-to-front step.
+- **Stage 10, State Echo:** the noisy second emissions are needed as votes to find the next states.
+
+## Reproduce
+
+Needs Python 3.10+ and numpy. From the `writeup` folder:
+
+```powershell
+python -I "Pittsburgh Checkpoint/run_all.py" "../chall/Reverse Engineering/Pittsburgh Checkpoint/Pittsburgh_Checkpoint.cvm"
+```
+
+It takes about 10 seconds and prints the flag.
+
+```text
+run_all.py       runs everything in order
+s0.py            CVM9 opcodes, runs the programs, decrypts the archive
+chain.py         CVM3 inversion, stage decryption
+fit_opcodes.py   optional, shows how the CVM3 opcode numbers were found
+lib.py           stage loading and modular algebra
+kit.py           solvers shared by several stages
+s1.py - s16.py   one script per stage
+out/             decrypted stages (sN.bin) and answers (ansN.txt)
+```
+
+Once `out/` exists, any stage can be run alone, for example `python -I s8.py`.

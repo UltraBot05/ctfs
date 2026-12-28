@@ -1,0 +1,276 @@
+BYPASS CTF | Dead Air II | Silence the Broadcast
+================================================
+Terminal 8EBE007931   |   WEST stairwell   |   OFF AIR at 18:43
+
+I restored eight circuits and stopped the broadcast. The key was to read
+every app before trying to power it up. Radio explained the switches in
+Power, Memory identified the replayed callers in Dispatch, and six separate
+work orders explained how to assemble the final transmission.
+
+These are the values for my terminal. The stairwell choice changes the
+rules, so the calculations below follow WEST throughout.
+
+Circuit        Successful input
+-------------  ------------------------------------
+Power          254426526662463
+Dispatch       ECHDBAGF
+Floor plan     WSSNSSEEWSSNE
+Radio          541236142633125
+Console        DDIIIGDEHHIGDEHHGGCEEAAFCCAAFFCBBBBF
+Memory         KQNHEJDLMAPBFCG
+Isolation      EFGNR
+Shut down      ICBDIDIGIFBHBDI
+
+
+1. Power | The five lamps
+-------------------------
+Each switch updates five lamps at once. I used the previous state for
+every lookup, wrapped the neighbors around the ends of the row and reduced
+each result modulo 7. I numbered sockets from 1.
+
+Radio listed six possible jobs. I tried all 720 assignments of those jobs
+to switches A through F, retaining assignments that passed both examples.
+
+Initial    Switches    Expected
+56232      FEAC        12636
+36222      BEC         42502
+
+The surviving assignment gave these updates for a lamp with value x.
+
+Switch   Job   New value
+A        01    6 - x
+B        03    next lamp
+C        04    x + 2 * next lamp
+D        05    x * x + 1
+E        02    x + previous lamp
+F        06    6 - x on even sockets, unchanged on odd sockets
+
+I applied the switches from left to right and kept leading zeros.
+
+Initial    Switches    Output
+04012      FAEBDC      25442
+33452      EAFBDC      65266
+11334      FBDAEC      62463
+
+Joining those three rows gave 254426526662463.
+
+
+2. Dispatch | The missing patrol
+--------------------------------
+Memory identified arrivals 2, 5 and 8 as replays. The identities of those
+callers depended on the proposed order, so I recalculated them for each
+of the 40,320 permutations of A through H.
+
+For each statement I tested the relationship between the two named
+arrivals. The tests were equal parity, distance at most two, distance
+exactly one, and earlier arrival. I inverted the result if the speaker
+occupied a replay slot, then compared it with the recorded answer.
+
+Only one order satisfied all 16 statements.
+
+Position    1   2   3   4   5   6   7   8
+Caller      E   C   H   D   B   A   G   F
+Replay      -   Y   -   -   Y   -   -   Y
+
+I committed ECHDBAGF and kept C, B and F for the later puzzles.
+
+
+3. Floor plan | The two runners
+-------------------------------
+I used breadth-first search because the same pair of squares can behave
+differently depending on the last command, dial and bars. The starting
+state had Mira at C1, Dev at C3, the dial at zero, the bars closed and
+north as the previous command.
+
+Mira followed the current command. Dev followed the previous command
+after reflection and dial rotation. Numbering N, E, S, W as 0, 1, 2, 3
+gave Dev's direction as (dial - previous command) modulo 4.
+
+I tried all four moves from each state. A blocked runner stayed put.
+I discarded collisions and swaps. Entering a + toggled the bars and
+entering a * rotated the dial by two quarter turns. I saved the current
+command for the next move, even if a wall had blocked it.
+
+The 13 commands WSSNSSEEWSSNE put Mira at E5 and Dev at F5 with the bars
+open and the dial at zero. I committed WEST. This fixed the reflection,
+film direction, pad subtraction and starting direction for Shut down.
+
+
+4. Radio | Borrowed voices
+--------------------------
+I started at E and traversed the patrol backward, repeating EFGABDHC.
+I reversed the tapes for the three replayed callers before indexing.
+
+Caller    Original tape    Tape used
+A         2416053          2416053
+B         3406152          2516043
+C         0125463          3645210
+D         0153624          0153624
+E         2053164          2053164
+F         4302165          5612034
+G         6530421          6530421
+H         3025146          3025146
+
+For pulse i starting at zero, I read tape index (Power[i] + i) modulo 7.
+The first pulse used E at index 2, giving 5. The second used the reversed
+F tape at index 6, giving 4.
+
+Power     254426526662463
+Caller    EFGABDHCEFGABDH
+Radio     541236142633125
+
+
+5. Console | The relay rack
+---------------------------
+I reflected each plate horizontally about its anchor, then generated
+its four rotations. I discarded placements outside the 6 by 6 rack.
+For each plate in order, I tried a placement, marked its cells and
+backtracked if the next plate had no free placement.
+
+Plate                      A  B  C  D  E  F  G  H  I
+Clockwise quarter turns    2  2  2  3  2  0  1  2  0
+
+The completed rack, read from the top row down, was
+
+    DDIIIG
+    DEHHIG
+    DEHHGG
+    CEEAAF
+    CCAAFF
+    CBBBBF
+
+Every plate occupies four cells. Joining the rows gave the 36 letters
+DDIIIGDEHHIGDEHHGGCEEAAFCCAAFFCBBBBF.
+
+
+6. Memory | The spliced film
+----------------------------
+I fixed K at socket 1 and numbered the sockets clockwise. WEST sends
+each clue counterclockwise. For a replayed speaker I swapped the two
+endpoints first. With zero-based positions, a corrected clue from X
+to Y over n spaces gives pos[Y] = (pos[X] - n) modulo 15.
+
+For example, E reported K to B over four spaces. Moving backward from
+socket 1 landed on socket 12, so B belonged there. B was a replay, so
+the report M to B over three spaces became B to M. That placed M at 9.
+
+I propagated the distances until all 15 sockets were filled and checked
+every relationship. The clue reported by D was E to H over one space.
+Reading the finished ring clockwise from K gave KQNHEJDLMAPBFCG.
+
+
+7. Isolation | The wrong wires
+------------------------------
+The puzzle required five HOT lines among A through Y. I read pad offsets
+from 1 and converted each character to base 36, where A is 10. For WEST
+the meter equals (HOT count + Pad I - Pad II) modulo 36. Rearranging gave
+
+    HOT count = (meter - Pad I + Pad II) modulo 36
+
+Row 22 resolved a transcription error. The group was ABFGNP. Console
+position 25 is C (12), Memory position 4 is H (17), and the meter read
+34. That required (34 - 12 + 17) modulo 36 = 3 HOT lines. F, G and N
+satisfy it. Reading N as M had left this row inconsistent.
+
+I tested all 53,130 five-letter sets. This Python 3 check uses the groups
+and decoded counts in screen order. Its only output is EFGNR.
+
+from itertools import combinations
+groups = """PQUV DEIJVX GMQRVW ABFGT GLMQR AEFKRY DEHXY ABEFG EFNOST
+BFGKLR IJNOY BCVWX BCDWX DELRXY GQRSVW AGHLMV EFHJKV CKPQUV KLMOPQ
+AEFVY AHMNRS ABFGNP FPRSWX RSTUWX HILMNW""".split()
+counts = [0,1,2,2,2,3,1,3,3,3,1,0,0,2,2,1,2,0,0,2,2,3,2,1,1]
+for candidate in combinations("ABCDEFGHIJKLMNOPQRSTUVWXY", 5):
+    if all(len(set(candidate).intersection(g)) == n
+           for g, n in zip(groups, counts)):
+        print("".join(candidate))
+
+
+8. Shut down | The last broadcast
+---------------------------------
+I cleared the live rounds in order, starting with the repeaters, then
+the crossings and finally the antennas. On the tracking rounds I followed
+the light marked at the start, held the input during a wave and released
+it during a flat trace. On the last antenna the white cross was the moving
+object. I steered relative to the fixed center and released to brake
+inside the yellow ring.
+
+The final prompt asked for 15 rack letters. I combined the six work orders
+using the WEST starting conditions. The Radio puzzle had used a backward
+caller sequence, but Shut down cycles through Dispatch in its original
+order. Only the bead movement starts backward.
+
+  Dispatch   Begin at socket 15 and cycle through ECHDBAGF.
+  Power      Reverse before a replay's hop. Keep the new direction.
+  Radio      Add one to the current Radio digit for the hop length.
+  Memory     Move first. Add the zero-based beat index to the bead's
+             base-36 value, wrap at 25 and label the result A=0 to Y=24.
+  Isolation  Check whether that line belongs to EFGNR.
+  Console    From the socket number, add the hop for HOT or subtract it
+             for COLD. Wrap at 36 and copy the rack letter.
+
+The rack lookup never changes the bead position. The next hop starts
+from the socket reached on the previous beat.
+
+Beat 1 | E is live. Moving back 5 + 1 spaces from socket 15 reaches M
+at socket 9. M has value 22, so line W is COLD. Rack 9 - 6 = 3 gives I.
+
+Beat 2 | C is a replay. I reversed before moving 4 + 1 spaces to socket
+14. Bead C gives 12 + 1 = 13, or line N. It is HOT, so rack 19 gives C.
+
+These matched both sample rows. Beat 3 checked that the reversal persisted.
+H moved forward two spaces from 14 to 1. The COLD lookup wrapped from
+1 - 2 to rack position 35, giving B.
+
+  Beat  Voice  Kind    Dir   Hop  Socket  Bead  Line  Heat  Rack#  Letter
+     1  E      live    back    6       9  M     W     COLD      3  I
+     2  C      replay  fwd     5      14  C     N     HOT      19  C
+     3  H      live    fwd     2       1  K     W     COLD     35  B
+     4  D      live    fwd     3       4  H     U     COLD      1  D
+     5  B      replay  back    4      15  G     U     COLD     11  I
+     6  A      live    back    7       8  L     B     COLD      1  D
+     7  G      live    back    2       6  J     A     COLD      4  I
+     8  F      replay  fwd     5      11  P     H     COLD      6  G
+     9  E      live    fwd     3      14  C     U     COLD     11  I
+    10  C      replay  back    7       7  D     W     COLD     36  F
+    11  H      live    back    4       3  N     I     COLD     35  B
+    12  D      live    back    4      14  C     X     COLD     10  H
+    13  B      replay  fwd     2       1  K     H     COLD     35  B
+    14  A      live    fwd     3       4  H     F     HOT       7  D
+    15  G      live    fwd     6      10  A     Y     COLD      4  I
+
+Python 3 verification of the cutoff
+-----------------------------------
+callers = "ECHDBAGF"                              # Dispatch
+replays = "CBF"                                   # check-ins 2, 5 and 8
+radio   = "541236142633125"                       # Radio
+ring    = "KQNHEJDLMAPBFCG"                       # Memory
+hot     = "EFGNR"                                 # Isolation
+rack    = "DDIIIGDEHHIGDEHHGGCEEAAFCCAAFFCBBBBF"  # Console
+lines   = "ABCDEFGHIJKLMNOPQRSTUVWXY"
+
+socket, direction, text = 15, -1, ""              # West: last bead, backward
+
+for b in range(15):
+    if callers[b % 8] in replays:
+        direction = -direction                    # reverse before the hop
+    hop = int(radio[b]) + 1
+    socket = (socket - 1 + direction * hop) % 15 + 1
+    value = int(ring[socket - 1], 36)             # A = 10, B = 11, ...
+    line = lines[(value + b) % 25]
+    step = hop if line in hot else -hop
+    text += rack[(socket - 1 + step) % 36]
+
+print(text)
+
+
+Result
+------
+I entered ICBDIDIGIFBHBDI and pressed Commit. The WEST stairwell screen
+showed OFF AIR at 18:43 and confirmed that all twelve made it through.
+
+Flag
+BYPASS_CTF{l00k_f0r_th3_l1ght_2681223f8e107bd48991f56509b8737dd3a61ca27262cf5e}
+
+The cutoff walkthrough and Python verification adapt Claude’s notes for
+this terminal. The final flag matches the OFF AIR screen.

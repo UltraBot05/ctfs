@@ -1,0 +1,4 @@
+{
+ "record": "Fragmented Seating",
+ "specification": "Ten fictional attendees occupy distinct linear slots numbered zero through nine. Each two-person observation is exact: distance = absolute slot difference, before = a strictly earlier than b, parity = absolute difference modulo 2, gap = minimum absolute difference. Reconstruct the unique arrangement.\n\nCanonical answer: ten attendee IDs from slot zero through nine, comma-separated."
+}

@@ -1,0 +1,95 @@
+Lumora Marketplace (BYPASS CTF) — reproducible solve
+=====================================================
+
+Target: http://20.207.193.56:8800/
+Flag:   BYPASS_CTF{lum0r4_ea96c0afcb82334372}
+
+The standalone solver is in `lumora_solver.py`.  Run it with Python 3 and
+stdlib only:
+
+    python lumora_solver.py
+
+It creates a temporary account, performs the race, activates the seller, opens
+the internal console, computes the browser proof, and prints the flag.  Set
+`LUMORA_BASE` if the challenge is hosted at another URL.
+
+Observed chain
+--------------
+
+1. Refund TOCTOU
+
+Every fresh customer has one seeded $200 order.  `/api/refund` checks the
+order's `refunded` flag and credits the wallet in separate steps.  Concurrent
+POSTs for the same `orderId` can therefore all pass the check.  Four successful
+refunds produce $800, which is enough for the $750 seller bond.
+
+2. Seller mass assignment
+
+`/api/seller/apply` accepts the normal `store` and `profile` fields, but a
+top-level `meta` object is not in its deny-list.  This activates a funded
+account when sent as:
+
+    {
+      "store": "Race Kitchen",
+      "profile": {"description": "Authentic Indian food"},
+      "meta": {
+        "role": "seller",
+        "caps": ["seller", "staff"],
+        "approved": true
+      }
+    }
+
+The response includes `storeId` and the $750 bond is deducted.  The normal
+activation path retains seller access; the later bulk pivot is what grants the
+staff scope.
+
+3. Duplicate-key signed-manifest confusion
+
+The seller dashboard exposes a valid signed manifest and signature.  The
+signature verifier canonicalizes the first `store`/`updates` keys, while the
+application uses the last duplicate keys.  Parse the dashboard manifest, keep
+its signed first object, then append duplicate keys:
+
+    {"store":<signed store>,"nonce":...,"updates":[...],
+     "store":0,"updates":[]}
+
+Submitting that raw string with the dashboard signature returns:
+
+    {"ok":true,"applied":0,"store":0,
+     "note":"platform catalog operator — staff scope granted"}
+
+The empty last update list avoids changing catalog prices.  Store 0 is the
+platform catalog operator and the response grants the account staff scope.
+
+4. Ledger proof
+
+Open `/internal` first.  It embeds `window.__LCHAL__` and `window.__CAPS__`.
+The public `/js/ledger.js` computes:
+
+    SHA256(reverse(challenge) + "|" + ",".join(sorted(caps))
+           + "|lumora-ledger-v1")
+
+Send that lowercase hex digest in the `x-ledger-proof` header to
+`/api/internal/ledger`.  The `root/secret` row contains the flag above.
+
+Minimal solver outline
+----------------------
+
+The checked-in `lumora_solver.py` uses only `urllib`, `http.cookiejar`,
+`threading`, `hashlib`, and the standard library.  Its important construction
+is:
+
+    signed = json.loads(dashboard_manifest)
+    compact = json.dumps(signed, separators=(",", ":"))
+    confused = compact[:-1] + ',"store":0,"updates":[]}'
+
+This preserves the signed first values while making the last parsed values
+target the platform operator with zero catalog updates.
+
+Verified reproduction
+---------------------
+
+The standalone script was run from this directory on a fresh account.  It
+completed with a new wallet, seller store, staff-scope pivot, and:
+
+    flag: BYPASS_CTF{lum0r4_ea96c0afcb82334372}

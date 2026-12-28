@@ -1,0 +1,4 @@
+{
+ "record": "Field of Mirrors",
+ "specification": "The arithmetic bench lost its modulus register. Every correct register test `[a,b,c,result]` satisfies result=(a*b+c) mod an unknown prime in the stated interval; five records are false. Tag calibration gives `(x,tag)` for an unknown invertible affine relabeling of field evaluation points; three pairs are false. Each mirror row contains two unordered polynomial evaluations at the relabeled point. Both polynomials have the indicated degree and distinct leading coefficients. Every corrupted pair has both an incorrect symmetric sum and product modulo the field. Recover the bench calibration, both polynomials and the actual x values of bad rows.\n\nCanonical answer: `prime,gain,bias|` then lexicographically smaller constant-first coefficient vector, `|`, larger vector, `|`, bad evaluation points sorted numerically, comma-separated within vectors."
+}

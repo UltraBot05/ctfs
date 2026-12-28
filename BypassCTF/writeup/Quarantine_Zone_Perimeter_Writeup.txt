@@ -1,0 +1,45 @@
+# Quarantine Zone Perimeter
+
+- Category: OSINT
+- Points: 100
+- Author: Jack Sparrow
+
+## Approach
+
+The challenge gives us an image (`wowww.png`) of a road next to a compound wall. We need to identify the location and find its code.
+
+### 1. Identify the location
+
+I opened `wowww.png` and noticed a Google Street View watermark, a pink wall with a red border, and part of a cream-and-red building on the left. The entrance sign was outside the image, so there was no obvious name to search for.
+
+The [CTFtime event page](https://ctftime.org/event/3548/) lists the Army Institute of Technology (AIT) in Pune as the organizer, so I searched for images of `Army Institute of Technology Pune entrance`. The entrance photos had a very similar wall and colour scheme. This made AIT a good place to check first.
+
+### 2. Confirm it using Google Maps
+
+1. Open [Army Institute of Technology, Pune on Google Maps](https://www.google.com/maps/search/Army+Institute+of+Technology+Pune/).
+2. Enable Street View by clicking the yellow Pegman icon, then select the blue line on the public road outside the college.
+3. Rotate the Street View camera towards the college entrance and compare it with `wowww.png`.
+
+The pink wall with red trim, the cream entrance wall with horizontal lines, and the large leaning tree next to the wall all match. The wider Street View also shows the sign reading `ARMY INSTITUTE OF TECHNOLOGY`, which was cropped out of the challenge image.
+
+This confirms the location is AIT Pune, Dighi, Maharashtra.
+
+### 3. Find the code
+
+The flag format is `BYPASS_CTF{CODE}`. Since we are dealing with a location, I checked the Google Maps listing for its location identifier.
+
+Exit Street View and open the college's information panel. Under the address and contact information, Google Maps shows its Plus Code:
+
+```
+JV4G+Q2 Pune, Maharashtra
+```
+
+The Plus Code is the alphanumeric part before the city name, including the `+` sign. We only need the short code, not the full address or postal PIN code.
+
+## Flag
+
+```
+BYPASS_CTF{JV4G+Q2}
+```
+
+This flag was accepted by the CTF platform.

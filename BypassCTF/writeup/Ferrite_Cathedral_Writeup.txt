@@ -1,0 +1,477 @@
+# Ferrite Cathedral — Writeup
+
+**Event:** BYPASS CTF  
+**Challenge:** Ferrite Cathedral (250 points)  
+**Author:** jasuskixd  
+**Category:** Cryptography / mathematical puzzles  
+**Given file:** `Ferrite_Cathedral.json`
+
+## 1. First look
+
+The challenge gives us a JSON file rather than an ordinary encrypted message.
+Opening it reveals a few interesting things:
+
+- A set of instrument measurements called `bench`.
+- Two streams containing calibration data and samples.
+- An archive containing 61 encrypted entries.
+
+The archive also tells us exactly how the encryption works. Each entry is XORed
+with a SHAKE256 keystream and compressed using zlib. However, the keystream
+depends on the solution to the previous entry.
+
+So we cannot just decrypt the last entry directly. We first need to recover
+an initial dispatch message. That unlocks the first folio, whose two puzzles
+unlock the next folio, and so on.
+
+There are 60 actual puzzle folios (120 individual cryptograms) and one final
+entry containing the flag. The challenge is long primarily because of the
+number of puzzles, not because SHAKE256 itself needs to be broken.
+
+## 2. Recovering the initial dispatch
+
+### 2.1 Find the prime
+
+The file describes the bench rows as:
+
+```text
+a, b, c, (a*b+c) mod p
+```
+
+For a valid row `[a, b, c, d]`, the number `a*b+c-d` must be divisible
+by the unknown prime `p`.
+
+Normally we could calculate the GCD of all those differences. However, a few
+measurements are false, so the GCD of all of them is just 1.
+
+Instead, we calculate pairwise GCDs, factor the useful results, and look for
+a prime that divides the highest number of differences. It must also be
+larger than the observed field values.
+
+This gives:
+
+```text
+p = 65539
+Valid bench rows = 15/18
+```
+
+We can check this independently:
+
+```python
+import json
+
+with open("Ferrite_Cathedral.json", encoding="utf-8") as f:
+    data = json.load(f)
+
+p = 65539
+print(sum((a*b+c-d) % p == 0 for a,b,c,d in data["bench"]))
+# 15
+```
+
+### 2.2 Undo the calibration
+
+Each stream contains rows in the following format:
+
+```text
+x, tag, y, export
+```
+
+The instrument doesn't report the original values directly. It applies
+two affine transformations (multiply by a constant, then add another
+constant, all modulo p).
+
+We can try pairs of calibration points, solve for the two constants,
+then select the transformation agreeing with the most observations.
+This works even with a few incorrect calibration rows.
+
+The recovered transformations were:
+
+| Stream | Tag | Export |
+|---|---|---|
+| 1 | 6219*x + 27104 | 11*y + 27789 |
+| 2 | 54048*x + 16358 | 60153*y + 41719 |
+
+All arithmetic here is modulo 65539.
+
+If `out = a*x + b (mod p)`, we can reverse it using the modular inverse
+of a:
+
+```python
+x = ((out - b) * pow(a, -1, p)) % p
+```
+
+After undoing both transformations, each sample contains an actual input x
+and two values: a sum and a product.
+
+### 2.3 Separate the two hidden polynomials
+
+Each stream hides two degree-9 polynomials, A(x) and B(x).
+
+We know their sum and product, but seven sample pairs in each stream are
+incorrect. Ordinary interpolation would give the wrong answer.
+
+We use Berlekamp–Welch error correction to recover the actual polynomials:
+
+```text
+S(x) = A(x) + B(x)       (degree 9)
+T(x) = A(x) * B(x)       (degree 18)
+```
+
+The simple idea behind Berlekamp–Welch is to introduce an error-locator
+polynomial E(x). If E is zero at each damaged measurement, then we can
+solve the otherwise inconsistent equations as:
+
+```text
+Q(x_i) = y_i * E(x_i)
+Q(x)   = F(x) * E(x)
+```
+
+Solve the linear equations over the prime field, divide Q by E, and get
+the original polynomial F. The solver tries possible error counts and
+checks the recovered polynomial against the samples.
+
+Once S and T are known:
+
+```text
+D(x)^2 = S(x)^2 - 4*T(x) = (A(x) - B(x))^2
+A(x) = (S(x) + D(x)) / 2
+B(x) = (S(x) - D(x)) / 2
+```
+
+We factor the discriminant over the finite field, halve its factor
+multiplicities, and recover its polynomial square root. This gives the two
+original polynomials from each stream, up to their order.
+
+### 2.4 Convert the coefficients into bytes
+
+The JSON tells us the packing is:
+
+```text
+u16be coefficients; u16be length, data, crc32be, padding
+```
+
+Read each polynomial's coefficients from constant term to highest degree.
+Pack each coefficient into two bytes (big-endian).
+
+That gives four 20-byte fragments, which together form one frame.
+For example, one fragment begins with hex `00394449535041544348`.
+The first two bytes, 0039, represent length 57, and the following bytes
+spell DISPATCH.
+
+There are only 4! = 24 possible fragment orders. Try each, read the
+two-byte message length, and check the CRC32 after the message.
+
+The matching order gives the following dispatch:
+
+```text
+DISPATCH-25D0FD8734BF3B6409507403047B838CF947AA98237AC0F2
+```
+
+Message length: 57 bytes. CRC32: `fadef05f`.
+
+This is the actual starting key, not the flag.
+
+## 3. Unlocking the archive
+
+The archive's control information provides the exact keystream format:
+
+```text
+SHAKE256(b"FC" + sequence_as_4_big_endian_bytes + previous_answer_utf8)
+```
+
+Use enough bytes of SHAKE256 output to match the ciphertext length. XOR
+them with the ciphertext and decompress the result using zlib.
+
+Here is the small function at the heart of the entire solution:
+
+```python
+import hashlib
+import zlib
+
+def decrypt_entry(ciphertext_hex, sequence, previous):
+    ciphertext = bytes.fromhex(ciphertext_hex)
+
+    seed = (
+        b"FC"
+        + sequence.to_bytes(4, "big")
+        + previous.encode("utf-8")
+    )
+
+    stream = hashlib.shake_256(seed).digest(len(ciphertext))
+
+    compressed = bytes(
+        a ^ b for a, b in zip(ciphertext, stream)
+    )
+
+    return zlib.decompress(compressed)
+```
+
+For sequence 1, use the dispatch we recovered above. The output is a JSON
+folio containing two cryptograms, their rules, and observation data.
+
+Solve both cryptograms and use their exact canonical answers as the
+previous message for sequence 2. Separate the answers by a single newline:
+
+```python
+previous = answer1 + "\n" + answer2
+```
+
+Important: no extra newline at the end, no extra spaces, and do not change
+the order. Even a one-character difference changes the entire SHAKE256
+stream, so the next entry fails to decompress.
+
+This is also a convenient way to check whether a solution is correct.
+With the right answers, the next folio decompresses and parses normally.
+
+## 4. What the puzzles actually look like
+
+There are too many individual puzzles to solve manually in a short writeup.
+Instead, the supplied solver implements the algorithm for every record type.
+
+Here are a few examples to explain how the process works.
+
+### Folio 1: Rational Refraction
+
+The first record says the readings represent a rational function N(x)/D(x)
+over the prime 65537. N has degree 5, D has degree 4, and exactly 12 readings
+are wrong.
+
+This is similar to the initial error-correction problem, except that we
+now solve for N(x)*E(x) and D(x)*E(x) using the equations
+
+```text
+(N*E)(x_i) = y_i * (D*E)(x_i)
+```
+
+The common factor E is removed with polynomial GCD. Normalize the
+denominator to be monic and compare the rational function against every
+sample to find the damaged coordinates.
+
+The required canonical answer is:
+
+```text
+15392,26253,8905,56688,20668,42328|37818,62304,47019,47765,1|937,8448,10157,16570,31082,32984,35452,38355,42619,51631,52215,52436
+```
+
+### Folio 1: Circular Multiplication
+
+The second record says an unknown invertible circular convolution acts
+on every 17-cell block over the field F257.
+
+Circular convolution looks complicated, but it can be written as a matrix
+multiplication. The probe inputs provide a system of linear equations
+for the unknown convolution kernel. Solve that system, construct the
+kernel matrix, and invert it to decode the target blocks.
+
+Remove the zero-padding and verify the supplied SHA-256 checksum.
+
+This yields:
+
+```text
+QVCRH7MKQ5T797A3HCG3X36QWSM9NRHP
+```
+
+Join the two answers with a newline, derive the next SHAKE256 keystream,
+and decrypt folio 2.
+
+### Later folios
+
+The later entries involve different variations of the same few ideas:
+
+- **Damaged observations:** fit the intended model from trusted subsets,
+  check all measurements, and identify the outliers.
+- **Polynomial and parity puzzles:** solve modular linear systems,
+  interpolate and correct damaged or missing values.
+- **Unknown transformations:** recover permutations, affine maps,
+  convolution kernels, and reversible operations from calibration probes.
+- **Binary archives:** undo whitening, compression and delta coding;
+  use CRC32, lengths and SHA-256 to distinguish genuine fragments.
+- **Constraint puzzles:** apply backtracking, dynamic programming,
+  matching, or integer optimization instead of guessing the answer.
+- **Ivory Mosaic:** generate compatible line patterns for a damaged
+  nonogram; repeatedly narrow row and column possibilities, branch if
+  necessary, and use quadrant and diagonal counts to check the board.
+
+The main thing to remember is that each record has a specification which
+defines the output format. The answers do not always look like ordinary
+English text. Some are sorted coordinates, binary digits, lists of
+coefficients, or messages joined with vertical bars.
+
+Many puzzle types occur twice. For example, the Twin Choirs puzzle is
+essentially the same sum/product polynomial reconstruction we used for the
+initial dispatch. A reusable solver for it works again in folio 59.
+
+The full list of folios is included at the end of this writeup.
+
+## 5. Reproducing the result
+
+### Requirements
+
+- Python 3.12 (the version used for this solve)
+- The original `Ferrite_Cathedral.json` challenge file
+- The accompanying `Ferrite_Cathedral_Solver.zip`
+
+Extract the ZIP into a directory and place the original challenge JSON
+next to `solve.py`.
+
+Install the dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+On a system where the interpreter is called python3, use python3 instead.
+No external challenge server, SageMath, GPU, or online solving service is
+needed.
+
+### Option A — quick replay
+
+```bash
+python solve.py Ferrite_Cathedral.json
+```
+
+This mode independently recovers the dispatch from the challenge file.
+It then uses the previously computed canonical answers in
+`recovered_answers.json` to unlock every archive entry in order.
+
+It is intended for a quick, reproducible verification of the solve, not
+as a claim that the puzzle answers are being computed again.
+
+### Option B — solve all puzzles from scratch
+
+```bash
+python solve.py Ferrite_Cathedral.json --recompute
+```
+
+This mode ignores the saved answers. It computes both record answers from
+the observations in each decrypted folio, then uses those computed answers
+to unlock the next entry. Some of the searches are more expensive than
+others, so this mode takes longer. Both the replay and full recomputation
+were tested on the original file; they produced identical canonical answers
+for all 60 folios and the same flag.
+
+By default, both modes create a directory called `decoded` with a JSON
+file for each recovered folio, the exact canonical answer text for that
+folio, and finally `flag.txt`.
+
+To continue a recomputation after interruption, for example at folio 30:
+
+```bash
+python solve.py Ferrite_Cathedral.json --recompute --resume 30
+```
+
+This requires `decoded/answer29.txt` from the earlier run. You can also
+choose a different output directory with `--out`.
+
+The files in the solver bundle are:
+
+| File | Purpose |
+|---|---|
+| solve.py | Archive decryption and main loop |
+| initial.py | Field arithmetic, error correction, dispatch recovery |
+| solvers.py | Solver registry, modular linear algebra and first puzzles |
+| new_solvers.py | Implementations for this challenge's additional puzzle types |
+| old_solvers.py | Reusable solver routines adapted from earlier challenge work |
+| recovered_answers.json | Previously computed answers for fast replay |
+| requirements.txt | Python dependencies |
+
+## 6. Final flag
+
+After the answers to folio 60 are joined, use the resulting string
+as the seed input for sequence 61.
+
+Unlike the preceding entries, entry 61 is plain UTF-8 text after
+decryption and decompression, not another JSON object.
+
+The output is:
+
+```text
+BYPASS_CTF{ferrite_cathedral_37dce52831380bc71f42511bdab8c12c}
+```
+
+That is the extracted flag. It was not derived by guessing the name of the
+challenge or hashing a guessed phrase. It is the literal content of the final
+archive entry.
+
+## 7. Folio reference
+
+For anyone who wants to inspect specific records, this is the exact order
+in which the puzzles appear in the decrypted archive.
+
+| Folio | First record | Second record |
+|---|---|---|
+| 01 | Rational Refraction | Circular Multiplication |
+| 02 | Field of Mirrors | Fractional Press |
+| 03 | Clockwork Oracle: Scrambled Register Bus | Interference Spectrum |
+| 04 | Unwritten Parities | Affine Transport |
+| 05 | Stripe Morgue | Coupled Placement |
+| 06 | Reversible Loom | Serial Operators |
+| 07 | Residue Mirror | Unglossed Register |
+| 08 | Feedback Alphabet | Reordered Alphabet |
+| 09 | Carry Cipher | State Echo |
+| 10 | Serpentine Film | Two Half-Rounds |
+| 11 | Lane Permutation | Numbered Shares |
+| 12 | Resonance Kernel | Quiet Carrier: Overlapping Frames |
+| 13 | Differential Stream | Erased Stripes |
+| 14 | Split Codeword | Nonlinear Parity |
+| 15 | Feedback Cell | Adjacent Powers |
+| 16 | Integer Lifts | Trellis Echo |
+| 17 | Column Cipher | Locked Circuit: Clockwork Labyrinth |
+| 18 | Phase Mesh | Subset Transcript |
+| 19 | Exponent Ledger | Transposed Bitplanes |
+| 20 | Scarred Inscription | Broken Telegraph: Lost Codebook |
+| 21 | Composite Register | Sheared Codebook |
+| 22 | Packed Oracle | Rotated Bit Bus |
+| 23 | Ghost Instrument: Coupled Sensors | Mixed Radix |
+| 24 | State Bus | Binary Lattice |
+| 25 | Prism Matrix | Cipher Cages |
+| 26 | Sable Grammar: Fractured Dialects | Fragmented Seating |
+| 27 | Projection Calc | Weighted Syntax |
+| 28 | Glass Orchard: False Plates | Residue Chronicle |
+| 29 | Textile Codec | Black Pendulum: Phantom Clock |
+| 30 | Sequence Alignment | Calibration Film |
+| 31 | Twofold Inventory | Latent Channel |
+| 32 | Triangular Function | Frozen Recurrence |
+| 33 | Interaction Ghost | Root Register |
+| 34 | Parity Cathedral: Twin Choirs | Postfix Scriptorium |
+| 35 | Matching Vault | Network Projection |
+| 36 | Congruence Matrix | Archive of Echoes: Broken Directory |
+| 37 | Ivory Mosaic: Missing Runs | Projective Alphabet |
+| 38 | Lane Permutation | State Echo |
+| 39 | Differential Stream | Residue Chronicle |
+| 40 | Feedback Alphabet | Scarred Inscription |
+| 41 | Weighted Syntax | Integer Lifts |
+| 42 | Two Half-Rounds | Interaction Ghost |
+| 43 | Projective Alphabet | Sable Grammar: Fractured Dialects |
+| 44 | Column Cipher | Calibration Film |
+| 45 | Cipher Cages | Reversible Loom |
+| 46 | Fractional Press | Circular Multiplication |
+| 47 | Root Register | State Bus |
+| 48 | Split Codeword | Locked Circuit: Clockwork Labyrinth |
+| 49 | Mixed Radix | Phase Mesh |
+| 50 | Composite Register | Field of Mirrors |
+| 51 | Exponent Ledger | Prism Matrix |
+| 52 | Feedback Cell | Triangular Function |
+| 53 | Rotated Bit Bus | Sheared Codebook |
+| 54 | Erased Stripes | Stripe Morgue |
+| 55 | Serial Operators | Rational Refraction |
+| 56 | Coupled Placement | Affine Transport |
+| 57 | Fragmented Seating | Twofold Inventory |
+| 58 | Carry Cipher | Projection Calc |
+| 59 | Quiet Carrier: Overlapping Frames | Parity Cathedral: Twin Choirs |
+| 60 | Packed Oracle | Ivory Mosaic: Missing Runs |
+| 61 | Final flag (plain UTF-8) | — |
+
+## 8. Takeaway
+
+The trick was to treat the challenge as a sequence of smaller problems.
+The first step was finding the hidden dispatch, then automating the
+decrypt -> solve -> join answers -> decrypt cycle.
+
+SHAKE256 was never the weakness. The previous answers were the keys,
+and the puzzle specifications told us how to recover those keys.
+
+The original input used for this solve has SHA-256:
+
+```text
+a707fe2ae8fe0f320700f301538ea60493ea52b2f120f6caf240764aff2da869
+```

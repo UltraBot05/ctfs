@@ -1,0 +1,66 @@
+WLF ROLL CALL (150 pts) - HOW TO GET THE FLAG
+
+FLAG
+  BYPASS_CTF{3v3ry_m1551n9_f4c3_m4773r3d}
+
+QUICK WAY
+  1. Put solve.py and WLF_Roll_Call.csv in one folder.
+  2. pip install numpy scipy networkx rapidfuzz z3-solver python-sat
+  3. python3 solve.py WLF_Roll_Call.csv
+  It takes a few minutes. Solved sets are saved in "cache",
+  so you can stop it and run it again.
+
+THE IDEA
+  The CSV is a chain of locked boxes. The answer to one puzzle is
+  the key to the next. The last box holds the flag.
+
+STEP 1: Layer 1 (35 puzzle pages)
+  Page 1 is plain text. Pages 2-36 are encrypted.
+    key    = SHA256(previous answer as compact JSON)
+    stream = BLAKE2b(nonce + 4-byte counter, key=key, 32 bytes)
+    plain  = ciphertext XOR stream
+  The last page gives this token:
+    f100ed2f81cdd4ee66b0ff44fa386ae2e4d5b94ae5de6074bc848ed94c0e2ba3
+  NOTE: solve.py starts from this token. It does not contain the
+  solvers for these 35 pages.
+
+STEP 2: Open the hidden archive
+  Join the archive_data rows in order and base64 decode.
+    key    = SHA256(token)
+    stream = HMAC-SHA256(key, nonce + 4-byte counter)
+  XOR, then zlib decompress. You get a second CSV.
+
+STEP 3: The dispatch
+  Solve its Sudoku and use the solved digits to pick letters from
+  the "glyph" rows. Result (also already inside solve.py):
+    DISPATCH-401A2A1E84018525306FDEF2CA79570BDF68DC09BB695500
+
+STEP 4: 19 record sets
+  To unlock set N:
+    1. Join its "archive" pieces and base64 decode.
+    2. stream = SHAKE256("WC" + N as 4 bytes + previous)
+    3. XOR, then zlib decompress.
+  "previous" is the dispatch for set 1. After that it is the answers
+  of the set before, joined by a new line.
+  A wrong answer makes the next set fail to open.
+
+WHAT EACH SET ASKS (two puzzles each)
+   1  find hidden input of a machine; repair damaged strings
+   2  pack cargo boxes; 8x8 sum-cage grid
+   3  seating order; cheapest route
+   4  find a walker on a map; gate timetables and route
+   5  pick items matching totals; match aliases
+   6  colour a graph cheaply; split a graph in two
+   7  schedule factory jobs; match two record lists
+   8  nonogram; 49-piece picture jigsaw
+   9  fix payment accounts; knapsack
+  10  crack a symbol code; correct drifting clocks
+  11  match star photos; decode a made-up language
+  12  stable matching; order events
+  13  maze with keys and switches; crew scheduling
+  14  rebuild a tree; find a beacon
+  15  reverse a shuffle; match landmarks
+  16  cheapest pipe flow; place instruments
+  17  fit shapes on a board; cheapest parse tree
+  18  find a 3-D beacon; align two sequences
+  19  THE FLAG

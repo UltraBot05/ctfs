@@ -1,0 +1,82 @@
+Sable Waypoint (OSINT, 200, jasuskixd) - Writeup
+Flag: BYPASS_CTF{sable_waypoint_8b7d50e9025cd3bed12be7d41c92d9e6}
+
+Given: Sable_Waypoint.png (1910x1280) and osint.txt (just the prompt).
+Solvers are in sable_waypoint_solvers/. "python run.py" there redoes the chain from the dispatch to the flag in about 35 s.
+Needs numpy, scipy, z3-solver, pillow and node. s.png is a copy of the challenge image.
+
+STAGE 1 - the image
+  Two tEXt chunks describe everything:
+    field-record    pixel layout of the atlas and plates, squared distances ("range2"), faults = 1, dispatch = B32
+    archive-record  55 records in custom "aSTr" chunks, and how they are encrypted
+  The atlas is 96x96 cells; each cell has a terrain colour and one base32 letter.
+  1. plates_match.py: compare each 11x11 plate with the atlas in all 8 rotations/reflections.
+     Each plate fits at three places (118 of 121 cells agree).
+  2. plates_ranges.py: try all 3^6 position choices against the 15 squared distances.
+     One choice satisfies 14 of 15; the next best satisfies 11. The false reading is A-F (05233).
+     Top-left row,col: A 72,58  B 16,16  C 2,58  D 58,2  E 2,16  F 2,44
+  3. dispatch.py: read the atlas letter under each numbered plate cell, in number order, plates A to F.
+     A and B have 16 numbered cells, C to F have 15. Base32-decode the 92 letters (add padding):
+     DISPATCH-5F3100691AD21B69D9C9035F8BB05A2953848C23088A9C43
+
+STAGE 2 - the record chain (drv.py)
+  stream_n = SHAKE256("SW" || u32be(n) || previous)
+  record_n = zlib_inflate(ciphertext XOR stream_n)
+  previous = the dispatch for record 1, then the previous record's two answers joined by "\n".
+  A wrong answer gives a zlib error, so every record is checked by opening the next one.
+  Many puzzles also carry a SHA-256 or CRC32 of the answer.
+
+  Each record is an HTML page with two puzzles. Solver for record n is sN.py.
+  R1  cage Latin square (z3) + degree-9 polynomial mod 257 with 5 bad samples
+  R2  drifting clocks + minimum-cost 4-colouring
+  R3  quadratic/cubic residues with CRT + byte-lane permutation and XOR
+  R4  dual-tone audio with learned codebook + 3-budget knapsack
+  R5  prefix code learned from joined examples + Reed-Solomon stripes over F257
+  R6  stereo tones (left minus right) + 9-tap filter with rotated capture
+  R7  36-item subset sum (meet in the middle) + route with precedence
+  R8  Moebius map mod 257 + convolutional code (Viterbi)
+  R9  Mealy machine recovery + 2-D landmark matching
+  R10 invented-language glosses + triangular quadratic bit function
+  R11 min-cost flow + constant-acceleration track
+  R12 substitution/permutation blocks + 3-D scan alignment
+  R13 regression with one interaction term + projection grid
+  R14 nonogram with erased runs + gated route with voucher
+  R15 polygon triangulation + anisotropic landmark matching
+  R16 circular genome assembly + rational homography
+  R17 road times from itineraries + seating order
+  R18 sequence alignment + strings rebuilt from damaged copies
+  R19 affine operator program mod 65537 + beacon from ranges
+  R20 payment ledger audit + XOR parity stripe
+  R21 star plate matching + feedback cipher mod 251
+  R22 LSB plates with decoy fiducials + 11-site quadratic assignment
+  R23 quadratic clocks + minimum-cost hidden state path
+  R24 fixed-point pendulum brute force + reversed film rows
+  R25 crew/rig scheduling + 3-D ray intersection
+  R26 polynomial shares mod 65537 + carry cipher mod 257
+  R27 station offsets + phase mesh with 260 bad edges
+  R28 stable matching at minimum cost + spread-spectrum frame with Hamming(7,4)
+  R29 polynomial roots mod 1000003 + circular convolution inverse
+  R30 two half-round nibble tables + polyomino cover
+  R31 job shop + hash-linked log
+  R32 bit permutation and mask + CRT with 5 bad channels
+  R33 arithmetic coding with exact fractions + walk on a map
+  R34 GF(2) parities + 49-tile mural
+  R35 balanced graph cut + three survey frames
+  R36 state machine decode + five-channel record matching
+  R37 affine map mod 257 + graph recovered from neighbour sums
+  R38 chained affine cipher mod 31 + modular state update
+  R39 bin packing with conflicts + coupled sensors (the genuine model is the minority in A)
+  R40 adjacent powers of a permutation + base32 with a permuted alphabet
+  R41 overlapping rotated fragments + discrete logs mod 65537
+  R42 event order from slot sums + 15-of-34 subset
+  R43 linear congruences with 3 bad rows per prime + alias matching at distance 11
+  R44 run-length/delta blocks chained by CRC + gate schedules and route
+  R45 ultrametric tree + keys/doors/switches maze (time 83)
+  R46 mixed radix with permuted digits + relative 3-D frames and beacon
+  R47 affine clocks mod 10007 + minimum-cost parse tree
+  R48-R54 repeat earlier puzzle types with new data:
+      R48 = R23 clocks + R18 alignment      R49 = R30 polyomino + R37 affine map
+      R50 = R4 knapsack + R17 road times    R51 = R47 parse tree + R25 schedule
+      R52 = R14 nonogram + R19 operators    R53 = R12 scans + R45 tree
+      R54 = R24 film rows + R18 damaged strings
+  R55 the plaintext is the flag.

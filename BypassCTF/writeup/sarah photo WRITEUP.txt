@@ -1,0 +1,380 @@
+# A Photograph for Sarah — Full Writeup
+
+**CTF:** BYPASS_CTF · **Points:** 100 · **Author:** jasuskixd
+**Category:** Forensics / Stego (with a *lot* of crypto-ish mini-puzzles bolted on)
+**Flag:** `BYPASS_CTF{4_m3m0ry_7h3_w0rld_c4nn07_3r453}`
+
+> "fyi, this chall was made by a first year kid" — do not let that fool you. It
+> says **100 points** but it is really **22 puzzles stacked on top of each other.**
+
+---
+
+## TL;DR (the whole thing in six sentences)
+
+1. The `.bmp` is way bigger than a 312×19 image should be. Extra bytes are glued on the end.
+2. Those extra bytes are a custom `PHOT4` block containing a big JSON "notebook".
+3. The notebook is **21 encrypted pages chained together**: to decrypt page *N* you need the *answer* to page *N-1*.
+4. The first key comes from a **message hidden in the actual image pixels** (stage 0).
+5. Each page is its own self-contained mini-CTF. Solve it, get its "canonical answer", use that to unlock the next page.
+6. Page 21 decrypts straight to the flag.
+
+So the structure is a chain:
+
+```
+pixels → token → page1 → ans1 → page2 → ans2 → ... → page20 → ans20 → page21 → FLAG
+```
+
+Nothing is guessable. Every link is verified by a SHA-256 or CRC, so you always
+know the moment you got a stage right.
+
+---
+
+## Part 0 — Noticing the file is lying to you
+
+First instinct with any image stego: **compare the real file size to the size the
+header claims.**
+
+```bash
+file A_Photograph_for_Sarah.bmp
+# PC bitmap, Windows 3.x format, 312 x 19 x 24, image size 17784, bits offset 54
+ls -l A_Photograph_for_Sarah.bmp
+# 715774 bytes
+```
+
+The BMP header says the pixel data is ~17 KB and the whole thing should be ~17838
+bytes. But the file is **715,774 bytes**. That's ~698 KB of *something* sitting
+after the image. That gap is the entire challenge.
+
+Peek right after the declared end (offset 17838):
+
+```python
+data = open('A_Photograph_for_Sarah.bmp','rb').read()
+print(data[17838:17838+40])
+# b'PHOT4\x00F\xa6\n\x00{"layout":"Eight paired 19x19 grayscale...'
+```
+
+A custom container format: the magic `PHOT4\x00`, a little-endian 4-byte length,
+then JSON.
+
+```python
+import struct, json
+off = data.find(b'PHOT4')
+ln  = struct.unpack('<I', data[off+6:off+10])[0]
+body = data[off+10:off+10+ln]
+obj, _ = json.JSONDecoder().raw_decode(body.decode('latin1'))
+print(list(obj.keys()))
+# ['layout','geometry','exposure','readout','panels','notebook']
+```
+
+Two things live in here:
+
+* **`panels`** + the `layout/geometry/exposure/readout` instructions — these tell
+  you how to read the hidden message out of the *pixels*. That message is the
+  seed key.
+* **`notebook`** — the 21-page encrypted chain.
+
+---
+
+## Part 1 — The chain crypto (read this once, reuse it everywhere)
+
+The notebook's own `rule` field spells out the scheme exactly:
+
+> For record n (1-based), `key = SHA256(UTF-8 previous_answer || salt bytes)`.
+> `HMAC-SHA256(key, uint16be(n) || uint32be(counter))` starting counter 0,
+> concatenate and XOR the base64-decoded body; zlib inflate, check SHA256.
+> First `previous_answer` is the recovered native token; later `previous_answer`
+> is the exact canonical answer string from the preceding note. Last plaintext is
+> the literal flag.
+
+In plain English, to decrypt page *n* you need the previous answer string:
+
+```
+key        = SHA256( previous_answer_as_utf8  +  salt_bytes )
+keystream  = HMAC_SHA256(key, u16be(n) + u32be(0))
+           + HMAC_SHA256(key, u16be(n) + u32be(1)) + ...   (until long enough)
+plaintext  = zlib_inflate( base64(body) XOR keystream )
+verify       SHA256(plaintext) == page["sha256"]
+```
+
+The `salt` is a hex string in the notebook; you use the **raw bytes** (`bytes.fromhex`).
+
+Here is the whole reusable helper. **Every stage below imports this `lib.py`.**
+
+```python
+# lib.py  — shared helpers
+import struct, json, hashlib, hmac, zlib, base64
+
+BMP   = r"PATH\TO\A_Photograph_for_Sarah.bmp"
+TOKEN = "77a4226f5c81947caccc5addfaefaa10e1129e02ff8910ce05c4510aca1e4a3d6e8535bc6d528efc"
+SCR   = r"PATH\TO\scratchpad"   # where you keep ansNN.txt files
+
+def load_notebook():
+    data = open(BMP, 'rb').read()
+    off = data.find(b'PHOT4'); ln = struct.unpack('<I', data[off+6:off+10])[0]
+    obj, _ = json.JSONDecoder().raw_decode(data[off+10:off+10+ln].decode('latin1'))
+    return obj['notebook']
+
+def decrypt_page(pg, prev, salt):
+    key = hashlib.sha256(prev.encode('utf-8') + salt).digest()
+    ct  = base64.b64decode(pg['body'])
+    ks  = b''; c = 0; n = pg['number']
+    while len(ks) < len(ct):
+        ks += hmac.new(key, struct.pack('>H', n) + struct.pack('>I', c),
+                       hashlib.sha256).digest()
+        c += 1
+    pt = bytes(a ^ b for a, b in zip(ct, ks[:len(ct)]))
+    pt = zlib.decompress(pt)
+    assert hashlib.sha256(pt).hexdigest() == pg['sha256'], f"sha mismatch page {n}"
+    return pt
+
+def get_note(n, prev):            # decrypt note n, return its raw JSON bytes
+    nb = load_notebook()
+    salt = bytes.fromhex(nb['salt'])
+    pages = {p['number']: p for p in nb['pages']}
+    return decrypt_page(pages[n], prev, salt)
+
+def parse_bmp(b):                 # tiny 24-bit BMP reader used by several stages
+    off = struct.unpack('<I', b[10:14])[0]
+    w   = struct.unpack('<i', b[18:22])[0]
+    h   = struct.unpack('<i', b[22:26])[0]
+    H   = abs(h); topdown = h < 0
+    row = (w*3 + 3) & ~3
+    def px(x, y):
+        ry = y if topdown else (H-1-y)
+        p = off + ry*row + 3*x
+        return b[p], b[p+1], b[p+2]   # (B, G, R)
+    return w, H, px
+```
+
+> **Golden rule for the whole challenge:** you never have to *guess* whether you
+> got a stage right. If `decrypt_page` for the next note inflates and the SHA
+> checks out, your answer string was byte-perfect. Many stages also ship their
+> own `answer_sha256` so you can check *before* moving on.
+
+Workflow for every stage: `get_note(N, previous_answer)` → read its description
+and evidence → write a solver → save the canonical answer to `ansNN.txt` →
+feed it into `get_note(N+1, ...)`.
+
+---
+
+## Stage 0 — Pulling the seed token out of the pixels
+
+The image is **8 "paired panels"** laid out left→right. Each pair is
+`19 (reference) + 1 (gap) + 19 (negative) = 39` columns wide, and `8 × 39 = 312` —
+the exact image width. Height 19. Grayscale (R=G=B).
+
+The metadata explains the trick for each panel:
+
+* The **negative** is the reference with its *(x,y) coordinates* scrambled by an
+  invertible affine map mod 19, **and** its brightness scrambled by
+  `negative = (scale*value + offset) mod 251`.
+* **Calibration points** tell you pairs of pixels that are unchanged between
+  reference and negative — enough to *solve* both the coordinate map and the
+  brightness map.
+* Then at each listed `(x,y)` "readout" cell, compare the restored negative value
+  to the reference value: `+1` means bit **1**, `-1` means bit **0**.
+* Concatenate bits MSB-first across all 8 panels → bytes → the token is the
+  lowercase hex of those bytes.
+
+Solving the affine coordinate map is just brute force (there are only
+`19³` possibilities for each of X and Y, and the 8 calibration points nail it).
+The brightness `(scale, offset)` is brute forced over `scale∈1..250, offset∈0..250`.
+
+Result:
+
+```
+token = 77a4226f5c81947caccc5addfaefaa10e1129e02ff8910ce05c4510aca1e4a3d6e8535bc6d528efc
+```
+
+That 80-char hex string is the `previous_answer` that unlocks **page 1**. (Full
+code is in `note0`/`solve.py` in the scripts folder; it's ~70 lines of modular
+inverse + Lagrange-style fitting.)
+
+---
+
+## Stages 1–20 — the twenty mini-CTFs
+
+Each page's JSON has a `description` (the rules) and `evidence` (the data), and
+usually an `answer_sha256`. I'll keep each one short: **what it is → the idea →
+the gotcha.** The recurring theme is *robust recovery*: the data is deliberately
+corrupted and you must find the signal that the majority of evidence agrees on.
+
+### Note 1 — Hidden bits on calibration lattices
+Four pairs of 128×128 BMPs. Three known colours mark a grid origin + two basis
+vectors; decoys use the same colours, so you pick the grid that actually decodes a
+valid CRC frame. Each frame = part index + 20 message bytes + CRC32. Three real
+parts + one decoy; concatenate the three whose combined CRC matches the card.
+**Idea:** find the real lattice by "does it produce a CRC-valid frame?", not by
+geometry alone. → 60-char answer.
+
+### Note 2 — Star-plate registration
+A catalog of 1100 stars and a plate of detections transformed by rotation + scale
++ translation (+ possible mirror). 5 fiducials + 42 real stars hidden among noise.
+**Idea:** anchor two fiducials to candidate catalog stars to seed a similarity
+transform, then **ICP** (iterative closest point + least-squares refit) until
+exactly 42 stars match. Exact-anchoring alone fails because detections have ±1
+rounding — the refit is what makes it click.
+
+### Note 3 — Two instruments, one hidden model
+An 8-feature integer affine model. Instrument A exports exact readings but **the
+majority of its rows follow a *decoy* model** (the description literally warns you
+not to trust the majority). Instrument B stores a permuted feature order and
+quantizes. **Idea:** RANSAC A for candidate models, then cross-check against B —
+the genuine model is the one that fits A's *minority* **and** fits B's majority.
+
+### Note 4 — 7×7 photo mural
+49 rotatable 24×24 tiles. Match tiles by edge similarity (sum of abs RGB diffs
+along the 22 non-corner edge pixels). Dark edges must face outward (border).
+**Idea:** the dark-border pattern is a brutal filter (corners need 2 dark edges,
+edges 1, interior 0). Anchor tile fixes global rotation; backtrack row-major.
+
+### Note 5 — GF(2) affine codec
+A 20→20-bit invertible affine map over GF(2) with a few corrupted calibration
+bits. **Idea:** for each output bit, RANSAC-solve the 21-unknown linear system
+over GF(2) and keep the solution satisfying the most traces. Then invert the
+matrix and decode the "main capture". → 47 five-hex-digit values.
+
+### Note 6 — 3-D survey frames + beacon *(the one that bit me)*
+Five coordinate frames tied together by noisy local-to-local correspondences
+(signed-axis-permutation + integer scale + offset). Recover each frame's transform
+(brute 48 signed perms × 3 scales, offset by consensus), then trilaterate a beacon
+from range records. **Gotcha:** the data solved perfectly but my *answer string*
+was wrong — "corrupted range IDs" meant **all 18 stations that don't describe the
+true beacon** (false-beacon ones included), not just the 3 that were literally
+altered. I only caught it by brute-forcing format variants against note 7's
+decrypt check. Lesson: when a clean solve won't unlock the next page, the bug is
+in your *formatting*, not your math.
+
+### Note 7 — Reed–Solomon rack
+8 groups of 12 shards, degree-7 polynomials over **GF(257)**, 2 corrupt shards per
+group. **Idea:** for each group try excluding each pair of shards; the real
+corrupt pair is the one where the remaining 10 all lie on one degree-7 curve.
+Interpolate coefficients → 160-byte frames → CRC32-checked text chunks.
+
+### Note 8 — Detector grid (discrete tomography)
+A 6×6 grid of values 0–3 with trusted row/column totals and 60 signed-mask
+dot-product projections, 7 of them faked. **Idea:** RANSAC with **modular Gaussian
+elimination** (solve mod a big prime; the true integer grid shows up as values in
+{0,1,2,3}) — sample 26 projections + the 12 totals, solve, keep the grid that
+satisfies exactly 53 projections.
+
+### Note 9 — Regression with one interaction term
+Intercept + 6 linear coeffs + exactly one pairwise interaction, 14 fake rows.
+**Idea:** try all 15 feature pairs; for each, RANSAC-solve 8 unknowns and keep the
+model fitting all-but-14 rows. → `pair | coeffs | bad IDs`.
+
+### Note 10 — Two registries, matching records
+Right registry = left with axis permutation + signs + offsets, **one channel of
+each record corrupted**, plus 2 damaged calibration vectors. **Idea:** derive the
+transform per channel from the calibration (mode is robust to the 2 bad ones), then
+do bipartite matching: left↔right if they agree on ≥4 of 5 channels.
+
+### Note 11 — Instrument placement (QAP)
+Assign 11 instruments to 11 sites: fixed costs (some forbidden) + pairwise
+interaction × Manhattan distance. This is the NP-hard **Quadratic Assignment
+Problem**, but n=11 is small. **Idea:** branch-and-bound with a Gilmore-Lawler-ish
+lower bound and a random initial upper bound. Optimum cost 7073.
+
+### Note 12 — 3-D point clouds
+Each scan = 21 matching points + junk, transformed by axis-perm + sign +
+translation. **Idea:** for each of the 48 axis mappings, vote on the translation
+`(global - transformed_local)` across all point pairs; the real transform gets 21
+votes.
+
+### Note 13 — Pixel rows (boustrophedon + XOR)
+Rows of 5-bit values. `real = pixel XOR (stored_mask XOR 17)`, odd rows reversed,
+map through a 32-char base32 alphabet, then pick characters by an `indices` list.
+**Gotcha:** the values are 0–31, so they're **not ASCII directly** — I wasted time
+bit-packing before noticing the hidden `alphabet` + `indices` fields. *Always dump
+every JSON key, not just the ones the description mentions.*
+
+### Note 14 — Calibration "film" (PPM)
+Red channel encodes 4-bit symbols near 16 prototype values; each row was
+cyclically shifted left by a recorded amount; green/blue are constant. **Idea:**
+undo the row shifts, snap each red value to its nearest prototype → nibbles →
+bytes, trim to declared size, SHA-check, read 48 bytes at offset 256.
+
+### Note 15 — Scanline triplets
+For each symbol, the genuine scan = reference cyclically shifted left by
+`(alphabet_index + 1)` with 15 altered pixels; a mirror decoy is also present.
+**Idea:** for each triplet, find the shift (1..32) that makes the reference match
+the 2nd scan with **exactly 15** differences → that shift minus 1 is the symbol.
+
+### Note 16 — LSB parity in a 32×32 raster
+At each of 384 fiducial pixels, the bit is `(R^G^B) & 1`. **Idea:** read bits
+MSB-first → 48 bytes. SHA-checked.
+
+### Note 17 — Ultrametric tree
+Every leaf pair reports its common-ancestor height, 7 noisy replicates each (2
+altered). **Idea:** true height = majority of the 7; then union-find merge in
+increasing height order to rebuild the binary tree; output each merge as
+`height:leaves`.
+
+### Note 18 — Polyomino exact cover
+A 9×9 board minus 7 holes, tiled by 21 rotatable/reflectable pieces, each with an
+"anchor" cell it must cover. **Idea:** classic **Algorithm X / exact cover** —
+generate all anchored placements, pick one per piece covering every cell once.
+**Gotcha:** the coordinate print convention (`x.y`, "sorted by row then column")
+needed brute-forcing against note 19 — turned out to be *sort by second index then
+first, print first.second.*
+
+### Note 19 — Phase mesh over Z₂₅₇
+A complete graph of 55 nodes; every edge gives `phase[b]-phase[a] mod 257`, 260 of
+1485 edges altered, one node anchored. **Idea:** for each node vote on its phase
+via 2-hop paths from the anchor (`69 + d(anchor,w) + d(w,v)`); the majority wins.
+Then flag edges that disagree. 260 bad = matches the stated fault count.
+
+### Note 20 — Damaged inscriptions
+12 originals (length 23), each with 9 copies, every copy = original + 1 substitution
++ 1 insertion/deletion. Each record has the original's CRC32. **Idea:** take a
+length-24 copy, delete each character (reversing the insertion) → length-23
+candidates; the true original is within **one substitution** of one of them, so
+search that Hamming-1 ball, filter by CRC32, and confirm edit-distance ≤ 2 to all 9
+copies. Concatenate all 12 originals → the answer that unlocks the final page.
+
+---
+
+## Stage 21 — The flag
+
+With note 20's answer in hand:
+
+```python
+from lib import get_note, SCR
+print(get_note(21, open(SCR+r'\ans20.txt').read()))
+# b'BYPASS_CTF{4_m3m0ry_7h3_w0rld_c4nn07_3r453}'
+```
+
+```
+BYPASS_CTF{4_m3m0ry_7h3_w0rld_c4nn07_3r453}
+```
+
+A fitting message for a chain of 21 "memories" you have to perfectly reconstruct:
+**a memory the world cannot erase.**
+
+---
+
+## How to reproduce from scratch
+
+1. Save `lib.py` above; set `BMP` to your copy of the file and `SCR` to a scratch
+   folder. Confirm the token decrypts page 1: `get_note(1, TOKEN)` should return
+   JSON, not raise.
+2. For each note 1→20: `get_note(n, prev_answer)`, read `description` + dump **all**
+   `evidence` JSON keys, write the solver, save the canonical answer to
+   `ans{n:02d}.txt`. Verify against the note's `answer_sha256` when present;
+   otherwise confirm by decrypting note *n+1*.
+3. `get_note(21, ans20)` → flag.
+
+### General tips that save hours
+* **Trust the integrity checks.** SHA/CRC tell you instantly when you're right.
+* **When the math is clean but the next page won't decrypt, it's your answer
+  *format*** — order, separators, sort key, coordinate convention. Brute-force the
+  formatting against the next page's decrypt (cheap, deterministic).
+* **Dump every JSON field.** Several notes hide the decisive data (alphabet,
+  indices, bounds, answer_sha256) in fields the prose never mentions.
+* **"Majority ≠ truth."** Multiple notes bait you into trusting the most common
+  value; the genuine model is sometimes the minority that a second source confirms.
+
+---
+
+*Solved end-to-end in Python, no external libraries beyond the standard library
+(`hashlib`, `hmac`, `zlib`, `base64`, `struct`, `json`, `itertools`, `fractions`).*

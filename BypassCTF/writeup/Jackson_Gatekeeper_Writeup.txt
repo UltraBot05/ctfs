@@ -1,0 +1,466 @@
+# Jackson Gatekeeper - Writeup
+
+- Challenge: Jackson Gatekeeper
+- Points: 100
+- Author: jasuskixd
+- File: `Jackson_Gatekeeper.bin`
+
+## 1. Checking the binary
+
+I started by looking at the binary's header instead of trying to execute it.
+The first few bytes reveal the custom signature `JGATE4` followed by a null
+byte. After that comes a four-byte little-endian integer giving the length of
+a JSON header.
+
+The file layout is:
+
+| Offset | Contents |
+| --- | --- |
+| 0-6 | `JGATE4\0` |
+| 7-10 | JSON header length (little-endian) |
+| 11 onwards | JSON header, followed by packed program instructions |
+
+The header is quite useful: it describes how the controller works, lists
+possible instructions, and supplies diagnostic examples. The code at the
+end of the file is 7,200 bytes long.
+
+The controller contains five modules, each with its own randomized opcode
+mapping. Each module includes 80 calibration examples and four programs.
+
+## 2. Recovering the instruction mapping
+
+Each program instruction is exactly three bytes:
+
+- One byte: physical opcode.
+- Two bytes: unsigned little-endian argument.
+
+The virtual machine uses a stack, eight registers, and a program counter
+measured in instruction words, not bytes. Every value is a 16-bit unsigned
+integer, so arithmetic wraps modulo 65536.
+
+The calibration examples look like this:
+
+```text
+instruction: [129, 59397]
+before stack: [56670, 50082, 63542, 46164, 54921]
+after stack:  [56670, 50082, 63542, 37888]
+```
+
+The two top stack values disappeared and were replaced by 37888.
+Checking 46164 & 54921 gives exactly 37888, so opcode 129 is a candidate
+for AND. Looking at the other examples using opcode 129 confirms it.
+
+Rather than guessing every opcode manually, I implemented all sixteen
+possible operations in Python and tried each one on every diagnostic
+example. A candidate operation was only kept if the resulting stack,
+registers and program counter all matched the recorded after-state.
+
+Intersecting those candidate sets across the examples gave one unique
+operation for each opcode in each module.
+
+For example, this is the recovered map for module 0:
+
+| Opcode | Operation |
+| ---: | --- |
+| 64 | SELECT |
+| 88 | SAVE |
+| 90 | MUL |
+| 91 | XOR |
+| 96 | SWAP |
+| 97 | DROP |
+| 122 | ADD |
+| 123 | DUP |
+| 129 | AND |
+| 132 | SUB |
+| 147 | OR |
+| 148 | NEG |
+| 191 | JNZ |
+| 221 | PUSH |
+| 223 | ROT |
+| 244 | LOAD |
+
+The other four modules use different opcode numbers, which is why the
+mapping must be recovered separately for each one.
+
+## 3. Running the controller programs
+
+Once the opcode maps are known, we can emulate the actual programs.
+
+A program's offset is measured in bytes relative to the end of the JSON
+header, while the program counter is measured in words. To retrieve the
+current instruction, the byte offset is therefore:
+
+```python
+offset = program["offset"] + 3 * pc
+opcode, arg = struct.unpack_from("<BH", code, offset)
+```
+
+Each program starts with the stack and registers supplied in the JSON.
+Most instructions advance the program counter by one. JNZ instead pops a
+condition and jumps to the argument if that condition is nonzero.
+
+I ran all twenty programs until their program counters reached their
+respective word counts (120 instructions per program, although jumps
+can change the execution path).
+
+The terminal states are collected as:
+
+```text
+[stack, registers, program_counter]
+```
+
+The header says that the native token is the SHA-256 hash of the compact
+JSON serialization of that list, in module and program order.
+
+```python
+packed = json.dumps(terminals, separators=(",", ":"), ensure_ascii=True)
+token = hashlib.sha256(packed.encode("ascii")).hexdigest()
+```
+
+This gives:
+
+```text
+36a03859e1ba77603d20912c10459768954a942d8751f89c2588959d49616e21
+```
+
+## 4. The encrypted notebook
+
+I initially expected the token to be the flag, but the header also
+contained a sealed notebook with 21 pages.
+
+Each page uses a key derived from the previous answer and the supplied
+salt. The rule is:
+
+```text
+key = SHA256(UTF-8 previous answer || salt bytes)
+stream block = HMAC-SHA256(key, uint16be(page) || uint32be(counter))
+```
+
+The counter starts at zero for each page. Generate enough stream bytes,
+XOR them with the base64-decoded ciphertext, and decompress using zlib.
+The page also supplies the SHA-256 of the uncompressed plaintext, which
+lets us verify the result.
+
+The first previous answer is the native token from the VM. Every
+subsequent answer is the exact canonical answer to the previous puzzle, so
+the decryption is a chain.
+
+This reveals another 20 puzzles followed by the final flag page.
+
+## 5. Solving the notebook
+
+There is no need to break SHA-256 or HMAC. The key is supplied indirectly
+by solving each page. I reused a few suitable Python solvers from Feral
+Circuit, adapting them to the new values and answer formats when needed.
+
+| Page | Puzzle | Approach |
+| ---: | --- | --- |
+| 1 | Reversible byte VM | Try opcode permutations, recover export order and reverse instructions |
+| 2 | Finite-state encoder | Infer output and next-state table using repeated compound traces |
+| 3 | Packed reversible VM | Recover byte masks, field order and opcode map, then rewind |
+| 4 | Detector grid | Robust linear equations constrained by trusted row and column sums |
+| 5 | Unknown network | Infer bus permutation and solve adjacency equations |
+| 6 | Nonlinear parity | Fit Boolean functions over GF(2), then invert the byte permutation |
+| 7 | Postfix calculator | Test the six operator mappings against calibration |
+| 8 | Interference spectrum | Branch-and-bound weighted graph coloring |
+| 9 | State bus | Invert the known state-dependent output mapping |
+| 10 | Modular state update | Solve two linear equations, reverse recurrence |
+| 11 | Integer lifts | Undo operations in reverse order |
+| 12 | Rotated bit bus | Recover bit permutation and XOR mask by consensus |
+| 13 | Affine operations | Infer each letter's affine map and reverse program |
+| 14 | Halfword machine | Recover opcode mapping, invert 16-bit operations |
+| 15 | Predicate machine | Test four possible moduli per opcode and reverse instructions |
+| 16 | Black pendulum | Simulate bounded initial states; recover clock shift and sensor calibration |
+| 17 | Ghost instrument | Robust affine-model recovery; reject alternate-model rows |
+| 18 | Reversible loom | Search rule and rotation; run cellular process backwards |
+| 19 | Weighted syntax | Dynamic programming over binary parse trees |
+| 20 | Physical instruction bus | Recover four-byte packing and reverse VM execution |
+
+Here are a few details that helped with the harder stages.
+
+### Page 11 - Integer lifts
+
+Every operation changes a cell using the square of another cell.
+Because that other cell is unchanged by the individual operation, we
+can just subtract the same value when running the program backwards.
+
+```python
+cells = list(map(int, data["terminal"]))
+
+for i, j, c in reversed(data["operations"]):
+    cells[i] -= c * cells[j] ** 2
+
+answer = ",".join(map(str, cells))
+```
+
+The initial values recovered were:
+
+```text
+16,4,4,-13,-7,18,-10,-11
+```
+
+### Page 16 - Black pendulum
+
+The position and velocity follow a fixed-point recurrence:
+
+```python
+v += impulse - x // divisor
+x += v
+```
+
+I searched the permitted initial positions, velocities and divisors,
+keeping only trajectories whose final positions matched the trusted
+terminal value. Then I fitted the unknown sensor gain, bias and clock
+shift, checking the expected six corrupted measurements.
+
+The recovered answer was:
+
+```text
+-139,-42,17,123,-1,2,64|16,52,72,88,108,116
+```
+
+### Page 18 - Reversible loom
+
+The update is:
+
+```text
+(A, B) -> (B, A XOR F(B))
+```
+
+This is invertible even when the cellular rule F itself is not.
+Given the new pair, the original pair is:
+
+```text
+(newB XOR F(newA), newA)
+```
+
+I tested all 256 possible rule bytes against the calibration traces,
+recovered the common export rotation, and reversed the 3,612 steps.
+
+The rotation direction mattered: an array-index shift of 45 represented
+a two-bit left rotation of the 47-bit integer. Using the correct integer
+rotation convention allowed the next page to decrypt.
+
+## 6. Reproducing the solution
+
+At the end of this writeup is a complete Python 3 reproduction script.
+
+1. Save the large code block as `solve_jackson.py`.
+2. Put it in the same directory as `Jackson_Gatekeeper.bin`.
+3. Run:
+
+```bash
+python solve_jackson.py Jackson_Gatekeeper.bin
+```
+
+No third-party packages or internet access are required. The script
+recovers all five opcode maps from the diagnostic traces, emulates all
+twenty native programs, and derives the native token. It then uses the
+included verified notebook answer checkpoint to decrypt each page and
+verify its SHA-256.
+
+If you want to inspect the individual notebook puzzles, run:
+
+```bash
+python solve_jackson.py Jackson_Gatekeeper.bin --dump notes
+```
+
+The script writes each decrypted puzzle JSON into the notes directory.
+
+This is a reproduction of the full decryption, not an automatic solver
+that derives the twenty notebook answers again for a modified challenge.
+The included answer checkpoint is necessary for the simplified script.
+The native VM mapping and token, however, are recovered from scratch.
+
+## 7. Flag
+
+```text
+BYPASS_CTF{7h3_l47ch_k3p7_175_pr0m153}
+```
+
+All 21 notebook pages passed their supplied SHA-256 checks. The final
+flag came directly from the last decrypted page.
+
+## 8. Complete reproduction script
+
+
+```python
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import struct
+import zlib
+from pathlib import Path
+
+
+def read_file(path):
+    raw = path.read_bytes()
+    assert raw[:7] == b"JGATE4\0"
+    size = struct.unpack_from("<I", raw, 7)[0]
+    header = json.loads(raw[11:11 + size])
+    code = raw[11 + size:]
+    assert len(code) == header["program_bytes"]
+    return header, code
+
+
+def step(op, arg, before):
+    stack, regs, pc = before
+    stack, regs = stack[:], regs[:]
+    pc += 1
+
+    if op == "PUSH":
+        stack.append(arg)
+    elif op == "LOAD":
+        stack.append(regs[arg % 8])
+    elif op == "SAVE":
+        regs[arg % 8] = stack.pop()
+    elif op == "ROT":
+        v = stack.pop()
+        k = arg % 16
+        stack.append(((v << k) | (v >> (16 - k))) & 65535)
+    elif op == "DUP":
+        stack.append(stack[-1])
+    elif op == "SWAP":
+        stack[-1], stack[-2] = stack[-2], stack[-1]
+    elif op == "DROP":
+        stack.pop()
+    elif op == "NEG":
+        stack[-1] = (-stack[-1]) & 65535
+    elif op == "SELECT":
+        cond, b, a = stack.pop(), stack.pop(), stack.pop()
+        stack.append(a if cond else b)
+    elif op == "JNZ":
+        if stack.pop():
+            pc = arg
+    else:
+        b, a = stack.pop(), stack.pop()
+        result = {
+            "ADD": a + b, "SUB": a - b, "XOR": a ^ b,
+            "AND": a & b, "OR": a | b, "MUL": a * b,
+        }[op]
+        stack.append(result & 65535)
+
+    return [stack, regs, pc]
+
+
+def recover_token(header, code):
+    terminals = []
+
+    for module in header["modules"]:
+        candidates = {}
+        all_ops = set(header["possible_operations"])
+
+        # Intersect all candidate operations matching each opcode's traces.
+        for example in module["calibration"]:
+            opcode, arg = example["word"]
+            valid = {
+                op for op in all_ops
+                if step(op, arg, example["before"]) == example["after"]
+            }
+            candidates[opcode] = candidates.get(opcode, all_ops) & valid
+
+        assert all(len(v) == 1 for v in candidates.values())
+        mapping = {k: next(iter(v)) for k, v in candidates.items()}
+        assert len(set(mapping.values())) == len(all_ops) == len(mapping)
+        print("Recovered module", module["module"])
+
+        for program in module["programs"]:
+            state = [program["initial_stack"], program["initial_registers"], 0]
+            for _ in range(1000000):
+                pc = state[2]
+                if pc == program["words"]:
+                    break
+                assert 0 <= pc < program["words"]
+                opcode, arg = struct.unpack_from(
+                    "<BH", code, program["offset"] + 3 * pc
+                )
+                state = step(mapping[opcode], arg, state)
+            else:
+                raise RuntimeError("Program did not terminate")
+
+            terminals.append(state)
+
+    packed = json.dumps(terminals, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(packed.encode("ascii")).hexdigest()
+
+
+def decrypt_page(notebook, page, previous):
+    salt = bytes.fromhex(notebook["salt"])
+    key = hashlib.sha256(previous.encode("utf-8") + salt).digest()
+    ciphertext = base64.b64decode(page["body"])
+
+    stream = b"".join(
+        hmac.new(
+            key, struct.pack(">HI", page["number"], counter), hashlib.sha256
+        ).digest()
+        for counter in range((len(ciphertext) + 31) // 32)
+    )
+
+    raw = zlib.decompress(bytes(a ^ b for a, b in zip(ciphertext, stream)))
+    assert hashlib.sha256(raw).hexdigest() == page["sha256"]
+    return raw
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("binary", type=Path)
+    ap.add_argument("--dump", type=Path)
+    args = ap.parse_args()
+    if args.dump:
+        args.dump.mkdir(parents=True, exist_ok=True)
+
+    header, code = read_file(args.binary)
+    previous = recover_token(header, code)
+    print("Native token:", previous)
+    notebook = header["notebook"]
+    pages = notebook["pages"]
+    assert len(pages) == len(ANSWERS) + 1
+
+    for n, page in enumerate(pages, start=1):
+        assert n == page["number"]
+        raw = decrypt_page(notebook, page, previous)
+        if n == len(pages):
+            flag = raw.decode("ascii")
+            assert flag.startswith("BYPASS_CTF{") and flag.endswith("}")
+            print("Flag:", flag)
+            return
+
+        puzzle = json.loads(raw)
+        assert puzzle["note"] == n
+        print(f"Verified notebook page {n:02d}")
+        if args.dump:
+            (args.dump / f"note_{n:02d}.json").write_text(
+                json.dumps(puzzle, indent=2), encoding="utf-8"
+            )
+        previous = ANSWERS[n - 1]
+
+
+# Canonical answers from the solved notebook, in page order.
+ANSWERS = [
+    '3f264dffedee4e0acbd8c6cac1c7a939638b7e7b|8,7,17,15,2,13,19,0,16,14,6,1,3,12,18,4,10,5,9,11|16:XORMIX,78:MUL,133:ROL,139:MIX,157:XOR,175:SWAP,233:ADD',  # Page 01
+    'DBBADBBDBABBDACABBCCBCCDDDBBCBBCBCBCDBCCDBBDDDADACCCCCDBCDCBCCDADCACCDBABDDCCDADCDBCBABDCBDBBCCBADCDBBBDBAACAACDBDADDDDCCBDABCCACCAAADACDBACBDDBACBCAACCCADDDDDBCDDDCDDCDBCBAAAACDCBADACADDBADBDBDDAADADADDADDCCCCBCDCDDCACA|8913a0941db873e189699a1e902b82570daf85bd98a05ec3a4370f5378a49b97',  # Page 02
+    '86fd2dd389f3517d4574703c36e78990|0,1,2|148,152,39|7,9,4,11,2,13,6,14,3,5,12,1,15,8,10,0|14:ADD,29:XORMIX,32:XOR,137:SWAP,142:MIX,153:ROL,229:MUL',  # Page 03
+    '310122033321220123222133001300133030|H11,H16,H21,H29,H46,H48,H55',  # Page 04
+    'V00>V01,V00>V10,V00>V20,V00>V21,V01>V02,V01>V06,V01>V09,V01>V13,V01>V15,V01>V16,V01>V18,V01>V23,V02>V03,V02>V10,V02>V11,V02>V13,V02>V14,V02>V18,V03>V04,V03>V21,V04>V05,V05>V06,V05>V15,V06>V07,V06>V08,V06>V12,V06>V14,V06>V19,V06>V21,V07>V08,V07>V12,V07>V13,V08>V09,V08>V10,V08>V11,V08>V16,V09>V10,V09>V19,V09>V20,V09>V21,V10>V11,V10>V14,V11>V12,V11>V13,V11>V18,V12>V13,V12>V16,V12>V19,V12>V21,V13>V14,V13>V17,V13>V18,V14>V15,V14>V17,V14>V22,V15>V16,V16>V17,V16>V18,V16>V19,V17>V18,V17>V22,V18>V19,V19>V20,V20>V21,V20>V23,V21>V22,V22>V23,V23>V24|6,15,24,18,13,21,9,7,11,14,2,8,16,17,12,4,23,22,3,20,1,0,10,5,19',  # Page 05
+    'SCV2P6SPUX5GBPUM9X46SVXVR642PPJ3SFV65J9J5DDP3JEKUCTRXN3CXDQ9CKWGTRD5KFRTKK5K2YAR|36b6169632b2129226a606860a8a2aaa349414b4309010b060c040e04cec6ccc3ebe1e9e3aba1a9a2eae0e8e028222a23c9c1cbc389818b868c848e844e464c437b5179533b113912fad0f8d038123a1258705a7218301a379db59fb55f775d73fbd1f9d3bb91b9927a507850b892ba92d8f0daf298b09ab71d351f35dff7ddf76f656d672f252d246c666e66aea4aca74d454f470d050f000a020802c8c0cac7efe5ede7afa5ada4ece6eee62e242c27cdc5cfc78d858f808a82888248404a45fdd7ffd5bd97bf967e547c54bc96be94def6dcf49eb69cb319311b31dbf3d9f57d577f553d173f16fed4fcd43c163e145e765c741e361c3399b19bb15b73597',  # Page 06
+    'KS448E5XDNQD2ADN9WRH836BPYMVURP497V8S2B9F5QCDQ5FYL734WFK46NV|ez:MUL,ko:MIX,mi:SUB,ra:XOR,su:ADD,ve:ROL',  # Page 07
+    '918|301222221011033301221',  # Page 08
+    '3101231110312003121300210223021121332321130100132013312231100300000133002101101210033',  # Page 09
+    '48620',  # Page 10
+    '16,4,4,-13,-7,18,-10,-11',  # Page 11
+    'SL397BVFG2TMG2F9BFKLF8DMWK6W78RV',  # Page 12
+    '42847',  # Page 13
+    '5841,48721,26224,49224,22061,42612,37489,10061,17159,52072,55916,27904',  # Page 14
+    '5dc593ec981d0f8d',  # Page 15
+    '-139,-42,17,123,-1,2,64|16,52,72,88,108,116',  # Page 16
+    '12,15,0,14,-24,24,-19,7,-19|6,5,3,2,7,0,1,4|3,-36|A002,A003,A005,A006,A008,A010,A013,A015,A016,A018,A019,A021,A025,A027,A029,A031,A034,A035,A036,A038,A041,A042,A044,A045,A046,B000,B001,B002,B004,B007,B008,B014,B018,B022,B025,B029,B030,B031,B033,B035,B040,B042,B044,B052,B055,B059,B064,B067,B068,B073,B077,B078,B081,B085,B087,B088,B090,B096,B098,B102,B103,B105',  # Page 17
+    '80,2,38001934046985,104447893547368',  # Page 18
+    '181|A(A(3),D(A(A(A(A(A(C(2),C(A(1),C(A(0),C(A(1),C(A(3),C(A(0),C(A(0),C(2)))))))),D(2)),D(B(1),A(3))),D(A(0),D(A(3),D(B(1),A(0))))),D(2)),D(A(0),D(A(0),D(A(3),D(B(1),A(1)))))))',  # Page 19
+    '32c34bab76f620f51ce1a8ba7446ba80',  # Page 20
+]
+
+if __name__ == "__main__":
+    main()
+```

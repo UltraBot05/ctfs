@@ -1,0 +1,4 @@
+{
+ "record": "Spectrum Card",
+ "specification": "A fictional dual-tone terminal uses an unknown one-to-one mapping between its 32 symbols and distinct pairs drawn from the stated nominal frequency candidates. All nominal frequencies are divided by a common sample-clock factor, which also stretches the nominal symbol duration. The training recording sends the known symbol order with identical durations and starts immediately. The main recording uses alternating calibrated short and long durations, with the difference chosen from the listed candidates. It begins with the stated sync, then 64 symbols and seven alphabet-indexed base-32 CRC digits (most significant first). Infer the empirically measured tone codebook and time calibration before decoding.\n\nCanonical answer: the 64-symbol message, `|`, all 32 tone pairs in supplied alphabet order as `low/high`, comma-separated, frequencies in nominal Hz."
+}

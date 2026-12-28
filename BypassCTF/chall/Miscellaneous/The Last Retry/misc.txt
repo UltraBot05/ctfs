@@ -1,0 +1,7 @@
+200
+Author: jasuskixd
+Clear 24 rounds of hand gestures in 88 seconds. One wrong move and it is back to day one. Your webcam is the controller - allow camera access and keep your nerve.
+
+Requires a webcam and camera permission (HTTPS).
+
+https://lastretry.isdf.tech

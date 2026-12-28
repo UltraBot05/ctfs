@@ -1,0 +1,1068 @@
+# Pittsburgh Checkpoint - Writeup
+
+**CTF:** BYPASS CTF
+**Category:** Reverse Engineering
+**Points:** 150
+**Author:** jasuskixd
+**Flag:** `BYPASS_CTF{7h3_8r0k3n_9473_r3m3m83r5}`
+
+Given: `Pittsburgh_Checkpoint.cvm`. Scripts: `Pittsburgh Checkpoint/`.
+
+## TL;DR
+
+1. The file is a made-up VM (`CVM9`). Work out its opcodes from the recorded snapshots and run all 27 programs.
+2. The hash of the final states decrypts the archive. Inside is a second VM (`CVM3`) with a program and its final memory.
+3. Run that program backwards to get a `DISPATCH-...` string.
+4. That string opens a chain of 17 stages. Stages 1-16 have two puzzles each, and the answers key the next stage. Stage 17 is the flag.
+
+## 1. File layout
+
+```text
+"CVM9"            magic
+u32 LE            JSON length (205,630)
+JSON              instruction semantics, calibrations, programs, archive info
+15,552 bytes      bytecode: 9 modules x 3 programs x 96 words
+300,938 bytes     encrypted archive
+```
+
+Each word is 6 bytes: opcode, a, b, c, then a 16-bit little-endian immediate. The machine has 8 registers and 16 memory cells, all 16-bit. The JSON gives the meaning of all 16 operations, but not their opcode numbers. Each module uses its own numbers.
+
+## 2. CVM9 controller (s0.py)
+
+### Register map
+
+```text
+logical index = position of the register's fingerprint in logical_register_fingerprints
+```
+
+Why: `physical_probe` lists each physical register code with its fingerprint, so the two lists join directly.
+
+### Opcode map
+
+```text
+candidates[opcode] = operations that turn "before" into "after"
+                     in every calibration using that opcode
+```
+
+Why: each module has 64 before/after snapshots of a single instruction. Any operation that disagrees with one snapshot is ruled out. One operation is left for each of the 16 opcodes in all 9 modules.
+
+### Token
+
+```text
+token = SHA256(compact JSON of the 27 final [registers, memory, pc])
+```
+
+Run each program until PC reaches 96, in module then program order. The token is:
+
+```text
+2b8810c49ae0c9006777d5cf3a5b588e5004806e125e67a5b79ff304282f1de2
+```
+
+### Decrypting the archive
+
+```text
+key    = SHA256(token as ASCII)
+stream = HMAC-SHA256(key, nonce || u32be(counter)), counter from 0
+plain  = zlib_inflate(archive XOR stream)
+```
+
+The output is 304,122 bytes and matches the SHA-256 in the JSON.
+
+## 3. CVM3 machine (chain.py)
+
+The decrypted file is a list of chunks with big-endian lengths:
+
+```text
+HEAD   text description: 80 byte cells, 7 operations
+ASMB   48 samples of logical -> physical instructions
+TRCE   100 traces: memory before, instructions, exported memory after
+PROG   6,500 instructions
+TERM   exported memory after PROG
+ARCI   JSON describing the stage chain
+ARCV   17 ciphertexts
+```
+
+### Instruction encoding
+
+```text
+physical = (a XOR 0x84, b XOR 0xF8, opcode XOR 0xCA)
+```
+
+Why: comparing each logical byte with each physical byte over the 48 samples, only these three pairings give a constant XOR. A few samples are damaged, so take the most common value.
+
+### Export map
+
+```text
+export[i] = cell[perm[i]] XOR mask[i]
+```
+
+Why: each trace has only 2-5 instructions, so most cells do not change. For each export slot, the right source cell gives the same XOR in most traces.
+
+### Opcode numbers
+
+```text
+0 ROL   1 XOR   2 XORMIX   3 MUL   4 MIX   5 SWAP   6 ADD
+```
+
+Why: `HEAD` does not give the numbers. Trying all 5,040 orders on the 100 traces, only this one gives 0 wrong cells. The next best gives 82. `fit_opcodes.py` shows this.
+
+### Running it backwards
+
+Undo the export map on `TERM`, then apply the inverse of each instruction from last to first:
+
+```text
+XOR, XORMIX, SWAP   undo themselves
+ADD, MIX            subtract
+ROL                 rotate right
+MUL                 multiply by the inverse of (2b+1) mod 256
+```
+
+Why: every operation is reversible. `2b+1` is odd, so it always has an inverse mod 256.
+
+The starting memory is `CV | length | data | CRC32 | padding`. The CRC32 matches and the data is:
+
+```text
+DISPATCH-83A816B536DFDD9B5F1E01B16335DFB5E8C015769C961B9D
+```
+
+### Stage key
+
+```text
+stream   = SHAKE256("SE" || u32be(stage) || previous)
+plain    = zlib_inflate(ciphertext XOR stream)
+previous = stage 1: the dispatch string
+           after:   the stage's answers joined by LF, no trailing LF
+```
+
+Why this helps: a wrong answer gives garbage that does not inflate, so every stage checks the one before it.
+
+## 4. The 16 puzzle stages (s1.py - s16.py)
+
+The exact answer format is printed in each record. Methods used often:
+
+- **RANSAC**: solve from a small random subset, keep the model that breaks only the stated number of samples.
+- **Opcode fit**: try every opcode-to-operation mapping on the traces, keep the one with 0 mismatches, then run the program backwards.
+
+| Stage | Record | Method |
+|---|---|---|
+| 1 | Weighted Syntax | CYK parse, keep the lowest (cost, tree string) for each span |
+| 1 | Ghost Instrument | RANSAC on sensor A, use sensor B to pick the real model |
+| 2 | Postfix Scriptorium | Try all 720 operator mappings, 5 false results |
+| 2 | Nonlinear Parity | 37 monomials of degree <= 2 per output bit, GF(2) RANSAC |
+| 3 | Rational Refraction | Berlekamp-Welch for a rational function, 12 faults |
+| 3 | Textile Codec | Expand runs of MTF indices, undo MTF and BWT, follow the CRC parent chain |
+| 4 | Sheared Codebook | Bit order and polarity by fewest errors, Hamming(7,4), CRC32 |
+| 4 | Feedback Alphabet | Try period and multiplier, key by majority, then the IV |
+| 5 | Triangular Function | For each output bit, try each product pair and solve over GF(2) |
+| 5 | Packed Oracle | Field order and masks by majority, opcode fit |
+| 6 | Clockwork Oracle | Export map by majority, opcode fit |
+| 6 | Interaction Ghost | RANSAC over all 15 feature pairs, 14 false rows |
+| 7 | Spectrum Card | Tone pairs from training, search start and symbol length, CRC |
+| 7 | Frozen Recurrence | Order-11 recurrence by RANSAC on the first new sample of each trace |
+| 8 | Physical Instruction Bus | Byte order and masks by majority, opcode fit |
+| 8 | Halfword Machine | Opcode fit, 16-bit registers |
+| 9 | Integer Lifts | Subtract c * cell[j]^2 in reverse order |
+| 9 | Adjacent Powers | Columns 2 and 3 are one step apart, so they give the permutation directly |
+| 10 | State Echo | Output table from first emissions, next state by majority on second emissions |
+| 10 | Trellis Echo | Brute force mask + polarity per channel, Viterbi decode |
+| 11 | Noncommuting Operations | Find i, j, a, b for each letter from pairs of probes, run backwards |
+| 11 | Circular Multiplication | Solve the 17-tap kernel mod 257, invert the convolution |
+| 12 | Projection Calc | Trusted totals + 25 random projections, solve, 7 false readings |
+| 12 | Serial Operators | Affine map per letter from pairs of probes, run backwards |
+| 13 | Two Half-Rounds | Read F and G directly from the probes, undo the two XORs |
+| 13 | Interference Spectrum | Branch and bound 4-colouring in lexicographic order |
+| 14 | Network Projection | RANSAC per output channel, each row must be 0/1, matrix must be symmetric |
+| 14 | Resonance Kernel | 9 taps + bias by RANSAC, try 96 rotations, CRC32 |
+| 15 | Latent Channel | Cost-to-go table from the end, then take the smallest valid state each step |
+| 15 | State Bus | Look up (state, output) to get the input and next state |
+| 16 | Clockwork Labyrinth | See below |
+| 16 | Predicate Machine | Opcode fit over the moduli 3, 5, 7, 11, run backwards |
+
+### Clockwork Labyrinth
+
+```text
+state = (row, col, key/door status of a b c, 4 switch bits)
+latest[state] = latest time you can be there and still finish on time
+```
+
+Why: waiting is always allowed, so arriving early is never worse. Dijkstra gives the shortest time, 94. A backward pass gives `latest`. Then pick the first letter of `D L R U W` that keeps `time <= latest`, which gives the lexicographically smallest route.
+
+Stage 17 has no puzzle. It decrypts to:
+
+```text
+BYPASS_CTF{7h3_8r0k3n_9473_r3m3m83r5}
+```
+
+## Traps
+
+- **CVM3 opcodes:** they are not numbered in the order `HEAD` lists them. Using that order still matches most cells in the traces, but the program runs back to garbage.
+- **Stage 1, Ghost Instrument:** the model that fits most of sensor A is the fake one (25 of 48 rows). The real one fits 23. Check against sensor B and the stated bad counts.
+- **Stage 3, Textile Codec:** a run is a repeated MTF *index*, not a repeated character. Each repeat needs its own move-to-front step.
+- **Stage 10, State Echo:** the noisy second emissions are needed as votes to find the next states.
+
+## Reproduce
+
+Needs Python 3.10+ and numpy. From the `writeup` folder:
+
+```powershell
+python -I "Pittsburgh Checkpoint/run_all.py" "../chall/Reverse Engineering/Pittsburgh Checkpoint/Pittsburgh_Checkpoint.cvm"
+```
+
+It takes about 10 seconds and prints the flag.
+
+```text
+run_all.py       runs everything in order
+s0.py            CVM9 opcodes, runs the programs, decrypts the archive
+chain.py         CVM3 inversion, stage decryption
+fit_opcodes.py   optional, shows how the CVM3 opcode numbers were found
+lib.py           stage loading and modular algebra
+kit.py           solvers shared by several stages
+s1.py - s16.py   one script per stage
+out/             decrypted stages (sN.bin) and answers (ansN.txt)
+```
+
+Once `out/` exists, any stage can be run alone, for example `python -I s8.py`.
+
+## Full solver
+
+Save each block under its file name in one folder, then run run_all.py as shown in Reproduce.
+
+### run_all.py
+
+```python
+# python -I run_all.py <Pittsburgh_Checkpoint.cvm>   (needs numpy)
+import sys,os,subprocess
+D=os.path.dirname(os.path.abspath(__file__)); O=os.path.join(D,'out'); os.makedirs(O,exist_ok=True)
+def run(f,*a):
+    r=subprocess.run([sys.executable,'-I',os.path.join(D,f),*a],capture_output=True,text=True,encoding='utf-8')
+    if r.returncode: sys.exit(f'{f} failed\n{r.stdout[-1500:]}\n{r.stderr}')
+    print(f,'ok',flush=True)
+run('s0.py',os.path.abspath(sys.argv[1]),O)   # CVM9 controller -> out/inner.bin
+run('chain.py')                               # CVM3 program run backwards -> out/s1.bin
+for i in range(1,17): run(f's{i}.py')         # answers of stage i -> out/s{i+1}.bin
+flag=open(os.path.join(O,'s17.bin'),'rb').read().decode(); assert flag.startswith('BYPASS_CTF{') and flag.endswith('}')
+print(flag)
+```
+
+### s0.py
+
+```python
+# python -I s0.py <file.cvm> <outdir> : rebuild the CVM9 opcodes, run every program, decrypt the archive
+import sys,json,struct,hashlib,hmac,zlib,collections
+d=open(sys.argv[1],'rb').read(); n=struct.unpack('<I',d[4:8])[0]; C=json.loads(d[8:8+n]); code=d[8+n:8+n+C['bytecode_length']]; ct=d[8+n+C['bytecode_length']:]
+OPS=list(C['operations']); W=65535
+def step(op,a,b,c,i,R,M,pc):
+    R=R[:];M=M[:];x,y=R[b],R[c];np=pc+1
+    if op=='MOV':R[a]=x
+    elif op=='ADD':R[a]=x+y&W
+    elif op=='SUB':R[a]=x-y&W
+    elif op=='XOR':R[a]=x^y
+    elif op=='AND':R[a]=x&y
+    elif op=='OR':R[a]=x|y
+    elif op=='ROL':s=(y+i)%16;R[a]=(x<<s|x>>(16-s))&W
+    elif op=='MUL':R[a]=x*y&W
+    elif op=='LOADI':R[a]=i
+    elif op=='LOAD':R[a]=M[(x+i)%16]
+    elif op=='STORE':M[(x+i)%16]=R[a]
+    elif op=='SWAP':R[a],R[b]=R[b],R[a]
+    elif op=='JNZ':np=i if R[a] else np
+    elif op=='CMPLT':R[a]=int(x<y)
+    elif op=='ADC':R[a]=x+y+(i&1)&W
+    elif op=='NOT':R[a]=~x&W
+    return [R,M,np]
+term=[]
+for m in C['modules']:
+    fp=m['logical_register_fingerprints']; reg={p:fp.index(f) for p,f in m['physical_probe']}; assert len(reg)==8
+    cand=collections.defaultdict(lambda:set(OPS))
+    for t in m['calibrations']:
+        o,a,b,c,i=t['word']; cand[o]={q for q in cand[o] if step(q,reg[a],reg[b],reg[c],i,*t['before'])==t['after']}
+    while any(len(v)>1 for v in cand.values()):
+        one={next(iter(v)) for v in cand.values() if len(v)==1}; nw={o:(v if len(v)==1 else v-one) for o,v in cand.items()}
+        if nw==dict(cand): break
+        cand=nw
+    assert all(len(v)==1 for v in cand.values()),dict(cand)
+    op={o:next(iter(v)) for o,v in cand.items()}; assert len(set(op.values()))==len(op)
+    for p in m['programs']:
+        s=[p['initial_registers'],p['initial_memory'],0]; k=0
+        while s[2]<p['words']:
+            o,a,b,c,i=struct.unpack_from('<BBBBH',code,p['offset']+6*s[2]); s=step(op[o],reg[a],reg[b],reg[c],i,*s); k+=1; assert k<10**7
+        term.append(s); print(m['module'],len(op),'steps',k,'pc',s[2])
+A=C['archive']; tok=hashlib.sha256(json.dumps(term,separators=(',',':')).encode()).hexdigest(); key=hashlib.sha256(tok.encode()).digest(); nn=bytes.fromhex(A['nonce'])
+ks=b''.join(hmac.new(key,nn+struct.pack('>I',i),hashlib.sha256).digest() for i in range(len(ct)//32+1))
+x=zlib.decompress(bytes(u^v for u,v in zip(ct,ks))); assert hashlib.sha256(x).hexdigest()==A['sha256'],'sha'
+open(sys.argv[2]+'/inner.bin','wb').write(x); print('token',tok,'archive sha ok',len(x))
+```
+
+### chain.py
+
+```python
+# python -I chain.py : undo the CVM3 program -> dispatch, then stage 1
+import struct,sys,collections,zlib,json,hashlib,os
+sys.stdout.reconfigure(encoding='utf-8')
+S=os.path.dirname(os.path.abspath(__file__)).replace('\\','/')
+d=open(S+'/out/inner.bin','rb').read(); p=4; C={}
+while p+8<=len(d):
+    n=struct.unpack('>I',d[p+4:p+8])[0]; C[d[p:p+4]]=d[p+8:p+8+n]; p+=8+n
+def key(k): return collections.Counter(r[k]^r[k+3] for r in A).most_common(1)[0][0]
+A=[C[b'ASMB'][i:i+6] for i in range(0,len(C[b'ASMB']),6)]
+# physical order is a,b,opcode while logical order is opcode,a,b
+KO,KA,KB=(collections.Counter(r[f]^r[g] for r in A).most_common(1)[0][0] for f,g in ((0,5),(1,3),(2,4)))
+OPN=(2,0,6,5,4,3,1)  # opcode number -> position in the HEAD list (only numbering with 0 mismatches over 100 traces)
+def ins(b): return [(OPN[b[i+2]^KO],b[i]^KA,b[i+1]^KB) for i in range(0,len(b),3)]
+def ex(s,o,a,b,inv=0):
+    if o==0:s[a]^=b
+    elif o==1:s[a]=s[a]+(-b if inv else b)&255
+    elif o==2:k=(-b if inv else b)%8;s[a]=(s[a]<<k|s[a]>>(8-k))&255
+    elif o==3:s[a],s[b]=s[b],s[a]
+    elif o==4:s[a]=s[a]+(-s[b] if inv else s[b])&255
+    elif o==5:s[a]=s[a]*(pow(2*b+1,-1,256) if inv else 2*b+1)&255
+    elif o==6:s[a]^=s[b]
+    else: raise ValueError(o)
+def dispatch():
+    t=C[b'TRCE'];p=0;Y=[]
+    while p<len(t):
+        n=t[p];s=list(t[p+1:p+81])
+        for q in ins(t[p+81:p+81+3*n]): ex(s,*q)
+        Y.append((s,t[p+81+3*n:p+161+3*n])); p+=161+3*n
+    perm=[max((collections.Counter(y[i]^e[o] for y,e in Y).most_common(1)[0][::-1],i) for i in range(80)) for o in range(80)]
+    assert sorted(i for _,i in perm)==list(range(80)); print('min votes',min(q[0][0] for q in perm),'of',len(Y))
+    s=[0]*80
+    for o,((_,m),i) in enumerate(perm): s[i]=C[b'TERM'][o]^m
+    P=ins(C[b'PROG']); print('self-ref',[(o,sum(1 for q in P if q[0]==o and q[1]==q[2])) for o in (3,4,6)])
+    for q in reversed(P): ex(s,*q,inv=1)
+    s=bytes(s); print(s); n=s[2]; assert s[:2]==b'CV' and zlib.crc32(s[3:3+n])==int.from_bytes(s[3+n:7+n],'big'); return s[3:3+n]
+AR=C[b'ARCV'];p=0;cts=[]
+while p<len(AR): n=int.from_bytes(AR[p:p+4],'big'); cts.append(AR[p+4:p+4+n]); p+=4+n
+CFG=json.loads(C[b'ARCI']); assert len(cts)==CFG['count']
+def dec(i,prev):
+    ct=cts[i-1]; k=hashlib.shake_256(CFG['domain'].encode()+struct.pack('>I',i)+prev).digest(len(ct))
+    return zlib.decompress(bytes(a^b for a,b in zip(ct,k)))
+if __name__=='__main__':
+    disp=dispatch(); b=dec(1,disp); open(S+'/out/s1.bin','wb').write(b); print(disp,[len(c) for c in cts],len(b)); print(b[:1500])
+```
+
+### fit_opcodes.py
+
+```python
+# optional: python -I fit_opcodes.py   (after s0.py) shows where OPN in chain.py comes from
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+import chain; chain.OPN=range(7)
+from chain import *
+import itertools
+t=C[b'TRCE'];p=0;T=[]
+while p<len(t): n=t[p]; T.append((t[p+1:p+81],ins(t[p+81:p+81+3*n]),t[p+81+3*n:p+161+3*n])); p+=161+3*n
+PM=[max((collections.Counter(b[i]^e[o] for b,_,e in T).most_common(1)[0][::-1],i) for i in range(80)) for o in range(80)]
+r=[]
+for q in itertools.permutations(range(7)):
+    v=0
+    for b,I,e in T:
+        s=list(b)
+        for o,x,y in I: ex(s,q[o],x,y)
+        v+=sum(s[i]^m!=e[o] for o,((_,m),i) in enumerate(PM))
+    r.append((v,q))
+r.sort(); print('wrong cells, numbering:',r[:3])
+```
+
+### lib.py
+
+```python
+import sys,os,json,hashlib
+sys.stdout.reconfigure(encoding="utf-8")
+S=os.path.dirname(os.path.abspath(__file__)).replace('\\','/')
+sys.path.insert(0,S)
+from chain import dec
+def load(i):
+    b=open(f'{S}/out/s{i}.bin','rb').read(); p=4; r=[]
+    while p<len(b):
+        n=int.from_bytes(b[p+4:p+8],'big'); v=b[p+8:p+8+n].decode(); p+=8+n
+        if b[p-8-n:p-4-n]==b'SPEC': h,_,t=v.partition('\n'); r.append({'record':h,'specification':t,'observations':[]})
+        else: r[-1]['observations']=json.loads(v)
+    return r
+def obs(r,k=0): return r['observations'][k]['json']
+def finish(i,ans):
+    for a,r in zip(ans,load(i)):
+        for o in r['observations']:
+            h=isinstance(o.get('json'),dict) and o['json'].get('answer_sha256')
+            if h: print(r['record'],'sha',hashlib.sha256(a.encode()).hexdigest()==h)
+    prev='\n'.join(ans).encode(); print(ans if len(prev)<3000 else prev[:500]); b=dec(i+1,prev)
+    open(f'{S}/out/s{i+1}.bin','wb').write(b); open(f'{S}/out/ans{i}.txt','wb').write(prev); show(i+1)
+def solve_mod(M,p):
+    # M augmented; returns one solution, nullity
+    M=[r[:] for r in M]; n=len(M[0])-1; r=0; piv=[]
+    for c in range(n):
+        q=next((i for i in range(r,len(M)) if M[i][c]%p),None)
+        if q is None: continue
+        M[r],M[q]=M[q],M[r]; v=pow(M[r][c],-1,p); M[r]=[a*v%p for a in M[r]]
+        for i in range(len(M)):
+            if i!=r and M[i][c]:
+                k=M[i][c]; M[i]=[(a-k*b)%p for a,b in zip(M[i],M[r])]
+        piv.append(c); r+=1
+    if any(M[i][n]%p for i in range(r,len(M))): return None,None
+    x=[0]*n
+    for i,c in enumerate(piv): x[c]=M[i][n]
+    return x,n-r
+def summ(v,d=0):
+    if isinstance(v,dict):
+        it=list(v.items()); s=', '.join(f'{k}: {summ(x,d+1)}' for k,x in it[:40]); return '{'+s+(f' ...({len(it)} keys)' if len(it)>40 else '')+'}'
+    if isinstance(v,list):
+        t=json.dumps(v)
+        if len(t)<=700: return t
+        k=6 if v and isinstance(v[0],(dict,list)) else 40
+        return f'[len {len(v)}: '+', '.join(summ(x,d+1) for x in v[:k])+' ...]'
+    t=json.dumps(v); return t if len(t)<1500 else f'<str len {len(v)}> '+t[:400]+'...'
+def show(i):
+    b=open(f'{S}/out/s{i}.bin','rb').read(); print('=== STAGE',i,len(b))
+    if b[:4]!=b'CVM4': print(b[:500]); return
+    for r in load(i):
+        print('##',r['record'],'\n'+r['specification'])
+        for o in r['observations'][:8]: print('  -',summ(o))
+        if len(r['observations'])>8: print('  ... total',len(r['observations']))
+def pdiv(a,b,p):
+    a=a[:];q=[0]*(len(a)-len(b)+1);iv=pow(b[-1],-1,p)
+    for i in range(len(q)-1,-1,-1):
+        q[i]=a[i+len(b)-1]*iv%p
+        for k,v in enumerate(b): a[i+k]=(a[i+k]-q[i]*v)%p
+    while a and not a[-1]: a.pop()
+    return q,a
+def bw(pts,deg,e,p):
+    s,nl=solve_mod([[pow(x,k,p) for k in range(deg+e+1)]+[-y*pow(x,k,p)%p for k in range(e)]+[y*pow(x,e,p)%p] for x,y in pts],p)
+    q,r=pdiv(s[:deg+e+1],s[deg+e+1:]+[1],p); assert not r
+    ev=lambda x:sum(v*pow(x,k,p) for k,v in enumerate(q))%p
+    return q,[x for x,y in pts if ev(x)!=y]
+```
+
+### kit.py
+
+```python
+# solvers for puzzle types that repeat between challenges
+import base64,collections,zlib,hashlib,random,itertools
+from lib import *
+def rational(j):
+    p=j['prime'];R=j['rows'];n,d,e=j['numerator_degree'],j['denominator_degree'],j['faults']
+    s,nl=solve_mod([[pow(x,k,p) for k in range(n+e+1)]+[-y*pow(x,k,p)%p for k in range(d+e)]+[y*pow(x,d+e,p)%p] for x,y in R],p)
+    P,Q=s[:n+e+1],s[n+e+1:]+[1]; a,b=P,Q
+    while a and not a[-1]: a=a[:-1]
+    P=a
+    while b: a,b=b,pdiv(a,b,p)[1]
+    N=pdiv(P,a,p)[0];D=pdiv(Q,a,p)[0];iv=pow(D[-1],-1,p);N=[v*iv%p for v in N];D=[v*iv%p for v in D]
+    ev=lambda c,x:sum(v*pow(x,k,p) for k,v in enumerate(c))%p
+    bad=sorted(x for x,y in R if ev(N,x)!=y*ev(D,x)%p); print(nl,len(N),len(D),len(bad)); assert len(bad)==e
+    return '|'.join(','.join(map(str,v)) for v in (N,D,bad))
+def textile(r):
+    card=obs(r,0);tab=[0]*95
+    for q in obs(r,1)['witnesses']: tab[q['index']]=collections.Counter(q['observations']).most_common(1)[0][0]
+    assert len(set(tab))==95; good={}
+    for o in r['observations'][2:]:
+        d=base64.b64decode(o['base64']);crc=int.from_bytes(d[:4],'big');n=int.from_bytes(d[4:6],'big');t=tab[:];out=[];q=d[7:]
+        try:
+            for i in range(0,len(q),2):
+                assert q[i]
+                for _ in range(q[i]): c=t.pop(q[i+1]);t.insert(0,c);out.append(c)
+            assert len(out)==n
+        except (AssertionError,IndexError): continue
+        nx=sorted(range(n),key=lambda i:out[i])
+        for s in range(n):
+            i=s;m=[]
+            for _ in range(n): i=nx[i];m.append(out[i])
+            if zlib.crc32(bytes(m))==crc: good.setdefault(int(bytes(m[:2])),set()).add((bytes(m),crc,d[6]));break
+    def rec(i,pv,ch):
+        if i==card['parts']: yield ch;return
+        for m,c,p in good.get(i,()):
+            if pv is None or p==pv&255: yield from rec(i+1,c,ch+[m])
+    for ch in rec(0,None,[]):
+        v=b''.join(x[3:] for x in ch)
+        if zlib.crc32(ch[-1])==card['terminal_crc32'] and card['archive_sha256'] in (hashlib.sha256(v).hexdigest(),hashlib.sha256(b''.join(ch)).hexdigest()): print('archive ok');return v.decode()
+def sheared(r):
+    cap=obs(r,0); K=obs(r,1)
+    def ham(n):
+        d=[n>>3&1,n>>2&1,n>>1&1,n&1];w=[0]*8;w[3],w[5],w[6],w[7]=d;w[1]=w[3]^w[5]^w[7];w[2]=w[3]^w[6]^w[7];w[4]=w[5]^w[6]^w[7];return w[1:]
+    T=[(ham(n),o) for n,o in K['training']]
+    mp=[min((sum(w[i]^z!=x[o] for w,x in T),i,z) for i in range(7) for z in (0,1))[1:] for o in range(7)]
+    W=cap['word_count'];tg={t['tag']:t['actual_plane'] for t in K['plane_tags']};pl={tg[t]:cap['bits'][k*W:(k+1)*W] for k,t in enumerate(cap['planes'])};nb=[]
+    for n in range(W):
+        w=[0]*8
+        for o,(i,z) in enumerate(mp): w[i+1]=int(pl[o][n])^z
+        s=0
+        for i in range(1,8): s^=i*w[i]
+        if s: w[s]^=1
+        nb.append(w[3]<<3|w[5]<<2|w[6]<<1|w[7])
+    d=bytes(u<<4|v for u,v in zip(nb[::2],nb[1::2])); assert zlib.crc32(d[:-4])==int.from_bytes(d[-4:],'big')
+    return d[:-4].decode()+'|'+','.join(str(i) for i,z in mp)+'|'+''.join(str(z) for i,z in mp)
+NM=['XOR','ADD','ROL','SWAP','MIX','MUL','XORMIX']
+def ap(s,o,a,b,inv=0):
+    if o=='XOR':s[a]^=b
+    elif o=='ADD':s[a]=s[a]+(-b if inv else b)&255
+    elif o=='ROL':k=(-b if inv else b)%8;s[a]=(s[a]<<k|s[a]>>(8-k))&255
+    elif o=='SWAP':s[a],s[b]=s[b],s[a]
+    elif o=='MIX':s[a]=s[a]+(-s[b] if inv else s[b])&255
+    elif o=='MUL':s[a]=s[a]*(pow(b|1,-1,256) if inv else b|1)&255
+    else:s[a]^=s[b]
+def vm(TR,prog,term):
+    # TR: (before, [(op,a,b)], exported). returns initial state, export map, opcode names
+    N=len(term); ex=[max(range(N),key=lambda i:sum(u[i]==w[e] for u,_,w in TR)) for e in range(N)]; assert len(set(ex))==N,ex
+    opc=sorted({q[0] for q in prog}|{q[0] for t in TR for q in t[1]}); assert len(opc)==7; res=[]
+    for q in itertools.permutations(NM):
+        m=dict(zip(opc,q));v=0
+        for u,I,w in TR:
+            s=list(u)
+            try:
+                for o,x,y in I: ap(s,m[o],x,y)
+            except IndexError: v=9**9;break
+            v+=sum(s[ex[e]]!=w[e] for e in range(N))
+            if v>400: break
+        res.append((v,q))
+    res.sort();print('vm fit',res[:2]);m=dict(zip(opc,res[0][1]));s=[0]*N
+    for e in range(N): s[ex[e]]=term[e]
+    for o,x,y in reversed(prog): ap(s,m[o],x,y,1)
+    return bytes(s),ex,m
+def ghost(j):
+    R=j['rows'];p=2**61-1;f=lambda x,u,v:[1]+x+[x[u]*x[v]]
+    while 1:
+        s8=random.sample(R,8)
+        for u,v in itertools.combinations(range(6),2):
+            c,nl=solve_mod([f(r['features'],u,v)+[r['output']%p] for r in s8],p)
+            if nl!=0: continue
+            c=[q-p if q>p//2 else q for q in c]
+            if max(map(abs,c))>j['bound']: continue
+            bad=[r['id'] for r in R if sum(q*w for q,w in zip(c,f(r['features'],u,v)))!=r['output']]
+            if len(bad)<=j['corrupt_rows']: return f"{u},{v}|{','.join(map(str,c))}|{','.join(sorted(bad))}"
+def spectrum(r):
+    import io,wave,numpy as np
+    O={o['name']:o for o in r['observations']};C=O['terminal-card.json']['json'];al=C['alphabet']
+    def rd(k):
+        w=wave.open(io.BytesIO(base64.b64decode(O[k]['base64'])));return np.frombuffer(w.readframes(w.getnframes()),'<i2').astype(float),w.getframerate()
+    T,fs=rd('training.wav');X,_=rd('recording.wav');ts=C['training_symbols'];L=len(T)//len(ts);fac=L/C['nominal_training_samples'];F=np.array(C['nominal_frequency_candidates'])
+    dem=lambda x:np.vstack([np.zeros(len(F)),np.cumsum(x[:,None]*np.exp(-2j*np.pi*np.outer(np.arange(len(x)),F/fac/fs)),0)])
+    cs=dem(T);mp={}
+    for i,c in enumerate(ts):
+        e=abs(cs[(i+1)*L]-cs[i*L]);o=np.argsort(-e);mp[c]=tuple(sorted(o[:2].tolist()));assert e[o[1]]>1.5*e[o[2]]
+    assert len(set(mp.values()))==32;cs=dem(X);ns=len(C['sync'])+C['payload_symbols']+7;pi=np.array([mp[c] for c in al]);best=[]
+    for d in C['actual_duration_delta_candidates']:
+        for u in ((L,L+d),(L+d,L),(L-d,L),(L,L-d),(L-d//2,L+d-d//2),(L+d-d//2,L-d//2)):
+            ln=np.array([u[i%2] for i in range(ns)])
+            for s in range(C['start_interval'][0],C['start_interval'][1]+1,3):
+                p=s+np.r_[0,np.cumsum(ln)]
+                if p[-1]>len(X): break
+                E=abs(cs[p[1:]]-cs[p[:-1]])/ln[:,None];sc=E[:,pi[:,0]]+E[:,pi[:,1]];best.append((sc.max(1).mean(),s,u,''.join(al[i] for i in sc.argmax(1))))
+    n=C['payload_symbols'];k=len(C['sync'])
+    for q in sorted(best,reverse=True)[:50]:
+        t=q[3];v=0
+        for c in t[k+n:]: v=v*32+al.index(c)
+        if t[:k]==C['sync'] and v==zlib.crc32(t[k:k+n].encode()):
+            print('L',L,'fit',q[:3]);return t[k:k+n]+'|'+','.join(f'{F[mp[c][0]]}/{F[mp[c][1]]}' for c in al)
+def recurrence(j):
+    p=j['modulus'];T=j['traces'];K=j['order']
+    def ev(c,s,n):
+        h=list(s)
+        for _ in range(n): h.append(sum(u*v for u,v in zip(c,reversed(h[-K:])))%p)
+        return h[K:]
+    while 1:
+        q=random.sample(T,K);c,nl=solve_mod([t[K-1::-1]+[t[K]] for t in q],p)
+        if c and nl==0 and all(sum(u!=v for u,v in zip(ev(c,t[:K],len(t)-K),t[K:]))<=1 for t in T): break
+    J=lambda v:','.join(map(str,v));return J(c)+'|'+J(ev(c,j['terminal_seed'],j['forecast_count']))
+def opfit(traces,step,names):
+    # traces: (before,[ins],after); ins[0] is the opcode. brute force the opcode bijection
+    opc=sorted({i[0] for t in traces for i in t[1]}); r=[]
+    for q in itertools.permutations(names,len(opc)):
+        m=dict(zip(opc,q));v=0
+        for u,I,w in traces:
+            s=list(u)
+            for i in I: step(s,m[i[0]],i[1:],0)
+            v+=s!=list(w)
+        r.append((v,q))
+    r.sort();print('opfit',opc,r[:2]);return dict(zip(opc,r[0][1]))
+def unwind(prog,m,step,term):
+    s=list(term)
+    for i in reversed(prog): step(s,m[i[0]],i[1:],1)
+    return s
+def mealy(r):
+    C=obs(r,0);R=obs(r,1);St=C['states'];I=C['input_symbols'];O={}
+    for t in C['traces']: assert O.setdefault((t['start'],t['inputs'][0]),t['outputs'][0])==t['outputs'][0]
+    sc=collections.defaultdict(collections.Counter)
+    for t in C['traces']:
+        for n in St: sc[t['start'],t['inputs'][0]][n]+=O[n,t['inputs'][1]]==t['outputs'][1]
+    T={k:v.most_common(1)[0][0] for k,v in sc.items()};bad=0
+    for t in C['traces']:
+        s=t['start']
+        for k,i in enumerate(t['inputs']):
+            if O[s,i]!=t['outputs'][k]: bad+=k!=1
+            s=T[s,i]
+        bad+=s!=t['end']
+    s=R['initial'];m=''
+    for o in R['encoded']: i=next(i for i in I if O[s,i]==o);m+=i;s=T[s,i]
+    print('hard violations',bad,s==R['terminal'],zlib.crc32(m.encode())==R['crc32'])
+    return m+'|'+hashlib.sha256('\n'.join(f'{s},{i},{O[s,i]},{T[s,i]}' for s in St for i in I).encode()).hexdigest()
+def trellis(r):
+    E=obs(r,0);K=obs(r,1);par=lambda v:v.bit_count()&1;xs=[];ys=[]
+    for t in K['training']:
+        h=0
+        for n,c in enumerate(t['input']): x=h<<1|int(c);h=x&15;xs.append(x);ys.append(t['output'][3*n:3*n+3])
+    mk=[min((sum(par(x&q)^z!=int(y[c]) for x,y in zip(xs,ys)),q,z) for q in range(1,32) for z in (0,1))[1:] for c in range(3)]
+    e=E['encoded'];st={0:(0,'')}
+    for n in range(0,len(e),3):
+        ns={}
+        for h,(c,p) in st.items():
+            for q in (0,1):
+                x=h<<1|q;d=c+sum((par(x&m)^z)!=int(y) for (m,z),y in zip(mk,e[n:n+3]));k=x&15
+                if k not in ns or d<ns[k][0]: ns[k]=(d,p+str(q))
+        st=ns
+    c,p=st[0];p=p[:-E['tail_bits']];d=int(p,2).to_bytes(len(p)//8,'big');print('errors',c,'crc',zlib.crc32(d[:-4])==int.from_bytes(d[-4:],'big'))
+    return d[:-4].decode()+'|'+','.join(str(m) for m,z in mk)+'|'+''.join(str(z) for m,z in mk)
+def circ(j):
+    p=j['p'];n=len(j['target'][0]);best=(-1,);cv=lambda k,x:[sum(k[i]*x[(t-i)%n] for i in range(n))%p for t in range(n)]
+    for x,y in j['probes']:
+        k,nl=solve_mod([[x[(t-i)%n] for i in range(n)]+[y[t]] for t in range(n)],p)
+        if nl==0: best=max(best,(sum(cv(k,u)==v for u,v in j['probes']),k))
+    k=best[1];o=[]; print('kernel fits',best[0],'of',len(j['probes']))
+    for y in j['target']: o+=solve_mod([[k[(t-i)%n] for i in range(n)]+[y[t]] for t in range(n)],p)[0]
+    return bytes(o).rstrip(b'\0').decode()
+def kernel(r):
+    C=obs(r,0);cap=obs(r,1);p=2**61-1;T=C['trials'];K=C['kernel_length']
+    while 1:
+        s,nl=solve_mod([x+[1,y%p] for x,y in random.sample(T,K+1)],p)
+        if nl!=0: continue
+        s=[v-p if v>p//2 else v for v in s]
+        if sum(sum(u*v for u,v in zip(s,x+[1]))!=y for x,y in T)<=C['faults']: break
+    Y=cap['samples']
+    for q in range(len(Y)):
+        h=cap['history_oldest_first'][:]
+        for y in Y[q:]+Y[:q]:
+            v=y-s[K]-sum(s[k]*h[-k] for k in range(1,K))
+            if not 0<=v<256: break
+            h.append(v)
+        else:
+            m=bytes(h[K-1:])
+            if zlib.crc32(m)==cap['message_crc32']: return m.decode()+'|'+','.join(map(str,s))
+```
+
+### s1.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import random,collections
+a,b=load(1); j=obs(a); T=j['terminals']; n=len(T); D={}
+for i in range(n): D[i,i+1]={s:(j['leaf_costs'][s][T[i]],f'{s}({T[i]})') for s in j['symbols']}
+for L in range(2,n+1):
+    for i in range(n-L+1):
+        c={}
+        for k in range(i+1,i+L):
+            l,r=D[i,k],D[k,i+L]
+            for p,x,y,w in j['rules']:
+                if x in l and y in r:
+                    v=l[x][0]+r[y][0]+w
+                    if p in c and v>c[p][0]: continue
+                    v=(v,f'{p}({l[x][1]},{r[y][1]})')
+                    if p not in c or v<c[p]: c[p]=v
+        D[i,i+L]=c
+A1='%d|%s'%D[0,n][j['root']]
+C=obs(b,0);A=obs(b,1);B=obs(b,2); q=C['quantum']
+perm=collections.Counter(tuple(f['canonical'].index(v) for v in f['sensor_b']) for f in C['feature_pairs'] if len(set(f['canonical']))==8 and set(f['canonical'])==set(f['sensor_b'])).most_common(2); print(perm); perm=perm[0][0]
+G=[(g,h) for g in C['gain_options'] for h in range(C['bias_bounds'][0],C['bias_bounds'][1]+1) if sum((g*r['level']+h)//q*q!=r['reading'] for r in C['gain_calibration'])<=C['gain_faults']]; print(G)
+Br=[]
+for r in B['rows']:
+    x=[0]*8
+    for i,k in enumerate(perm): x[k]=r['features'][i]
+    Br.append((r['id'],x,r['reading']))
+random.seed(1); p=2**31-1; seen=set(); sols=[]; R=A['rows']; f=lambda c,x:c[0]+sum(u*v for u,v in zip(c[1:],x))
+for _ in range(60000):
+    s,nl=solve_mod([[1]+r['features']+[r['reading']%p] for r in random.sample(R,9)],p)
+    if nl!=0: continue
+    s=tuple(v-p if v>p//2 else v for v in s)
+    if s in seen or max(map(abs,s))>27: continue
+    seen.add(s); ba=[r['id'] for r in R if f(s,r['features'])!=r['reading']]
+    for g,h in G:
+        bb=[i for i,x,y in Br if (g*f(s,x)+h)//q*q!=y]
+        if len(ba)<40: print(s,len(ba),g,h,len(bb))
+        if len(ba)==A['bad_count'] and len(bb)==B['bad_count']: sols.append((s,g,h,ba+bb))
+    if sols: break
+print(len(sols)); s,g,h,bad=sols[0]; J=lambda v:','.join(map(str,v))
+finish(1,[A1,f"{J(s)}|{J(perm)}|{g},{h}|{J(sorted(bad))}"])
+```
+
+### s2.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,random,itertools
+random.seed(3); a,b=load(2); j=obs(a)
+F={'ADD':lambda a,b:a+b,'SUB':lambda a,b:a-b,'MUL':lambda a,b:a*b,'XOR':lambda a,b:a^b,'ROL':lambda a,b:a<<b%8|a>>(8-b%8),'MIX':lambda a,b:3*a+5*b}
+def ev(e,m):
+    s=[]
+    for t in e:
+        if isinstance(t,str): y=s.pop();x=s.pop();s.append(F[m[t]](x,y)&255)
+        else: s.append(t)
+    return s[0]
+r=sorted((sum(ev(c['expression'],m)!=c['result'] for c in j['calibration']),tuple(m.items())) for m in (dict(zip(j['operators'],q)) for q in itertools.permutations(F))); print(r[:2]); m=dict(r[0][1])
+t=bytes(ev(e,m) for e in j['program']); print(t,zlib.crc32(t)==j['crc32']); A1=t.decode()+'|'+','.join(f'{k}:{m[k]}' for k in sorted(m))
+def nonlinear(j):
+    E=j['examples']; prs=list(itertools.combinations(range(8),2)); par=lambda v:v.bit_count()&1
+    def mon(x):
+        v=1
+        for i in range(8): v|=(x>>i&1)<<(i+1)
+        for k,(i,q) in enumerate(prs): v|=((x>>i)&(x>>q)&1)<<(9+k)
+        return v
+    Mn=[mon(x) for x in range(256)]; fs=[]
+    for o in range(8):
+        D=[(Mn[x],y>>o&1) for x,y in E]; best=(999,)
+        for _ in range(4000):
+            B={}; random.shuffle(D)
+            for x,y in D:
+                v=x|y<<37
+                for p,w in B.items():
+                    if v>>p&1: v^=w
+                lo=v&(1<<37)-1
+                if not lo: continue
+                p=lo.bit_length()-1
+                for q in B:
+                    if B[q]>>p&1: B[q]^=v
+                B[p]=v
+                if len(B)==37: break
+            m=sum(1<<p for p,w in B.items() if w>>37&1); best=min(best,(sum(par(m&x)!=y for x,y in D),m))
+            if best[0]<=12 and _>40: break
+        fs.append(best[1]); print(o,best[0],end=' ')
+    P=[sum(par(f&Mn[x])<<o for o,f in enumerate(fs)) for x in range(256)]; assert len(set(P))==256
+    m=bytes(P.index(c) for c in j['ciphertext']); print(m,zlib.crc32(m)==j['crc32']); return m.decode()+'|'+bytes(P).hex()
+if __name__=='__main__': finish(2,[A1,nonlinear(obs(b))])
+```
+
+### s3.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(3); finish(3,[rational(obs(a)),textile(b)])
+```
+
+### s4.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(4); j=obs(b); p=251; best=(-1,)
+for per in range(5,11):
+    for A in range(1,p):
+        cs=[collections.Counter() for _ in range(per)]
+        for m,c in j['probes']:
+            for i in range(1,len(m)): cs[i%per][(c[i]-m[i]-A*c[i-1])%p]+=1
+        q=[x.most_common(1)[0] for x in cs]; best=max(best,(sum(n for _,n in q),-per,A,[v for v,_ in q]))
+n,per,A,k=best; per=-per; print(best,sum(len(m)-1 for m,_ in j['probes']))
+iv=collections.Counter((c[0]-m[0]-k[0])*pow(A,-1,p)%p for m,c in j['probes']).most_common(2); print(iv); q=iv[0][0]; o=[]
+for i,c in enumerate(j['target']): o.append((c-k[i%per]-A*q)%p); q=c
+finish(4,[sheared(a),bytes(o).rstrip(b'\0').decode()])
+```
+
+### s5.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(5); j=obs(a); X=j['probes']; W=j['width']; fn=[]
+def fit(i,pq):
+    B={}; k=i+1
+    for x,y in X:
+        v=(x&(1<<i)-1)<<1|1; z=(y>>i^x>>i)&1
+        if pq: z^=(x>>pq[0]&x>>pq[1])&1
+        v|=z<<k
+        while v&(1<<k)-1:
+            p=(v&(1<<k)-1).bit_length()-1
+            if p in B: v^=B[p]
+            else: B[p]=v; break
+        else:
+            if v: return None
+    s=0
+    for p in sorted(B):
+        v=B[p]; s|=(((v>>k)^(bin(v&s&((1<<p)-1)).count('1')))&1)<<p
+    return s,len(B)==k
+for i in range(W):
+    c=[(pq,r) for pq in (itertools.combinations(range(i),2) if i>=2 else [None]) if (r:=fit(i,pq))]; assert len(c)==1 and c[0][1][1],(i,c); fn.append((c[0][0],c[0][1][0]))
+o=b''
+for y in j['target']:
+    x=0
+    for i,(pq,s) in enumerate(fn):
+        z=(y>>i)&1; z^=bin(s&(x<<1|1)).count('1')&1
+        if pq: z^=(x>>pq[0]&x>>pq[1])&1
+        x|=z<<i
+    o+=x.to_bytes(3,'little')
+A1=o.rstrip(b'\0').decode(); print(A1)
+Fx=obs(b,0)['fixtures']; T=obs(b,1); N=T['registers']; prog=base64.b64decode(b['observations'][2]['base64']); term=bytes.fromhex(obs(b,3)['exported'])
+pk=[max((collections.Counter(bytes.fromhex(f['packed'])[s]^f['logical'][g] for f in Fx).most_common(1)[0][::-1][::-1][1],g,collections.Counter(bytes.fromhex(f['packed'])[s]^f['logical'][g] for f in Fx).most_common(1)[0][0]) for g in range(3)) for s in range(3)]; print(pk)
+def unp(d):
+    r=[]
+    for i in range(0,len(d),3):
+        f=[0]*3
+        for s,(_,g,m) in enumerate(pk): f[g]=d[i+s]^m
+        r.append(f)
+    return r
+TR=[(bytes.fromhex(t['before']),unp(bytes.fromhex(t['packed_stream'])),bytes.fromhex(t['exported_after'])) for t in T['traces']]
+ex=[max(range(N),key=lambda i:sum(u[i]==w[e] for u,_,w in TR)) for e in range(N)]; print(ex); assert len(set(ex))==N
+prog=unp(prog); opc=sorted({q[0] for q in prog}|{q[0] for t in TR for q in t[1]}); print(opc,len(prog)); assert len(opc)==7
+NM=['XOR','ADD','ROL','SWAP','MIX','MUL','XORMIX']
+def ap(s,o,a,b,inv=0):
+    if o=='XOR':s[a]^=b
+    elif o=='ADD':s[a]=s[a]+(-b if inv else b)&255
+    elif o=='ROL':k=(-b if inv else b)%8;s[a]=(s[a]<<k|s[a]>>(8-k))&255
+    elif o=='SWAP':s[a],s[b]=s[b],s[a]
+    elif o=='MIX':s[a]=s[a]+(-s[b] if inv else s[b])&255
+    elif o=='MUL':s[a]=s[a]*(pow(b|1,-1,256) if inv else b|1)&255
+    else:s[a]^=s[b]
+res=[]
+for q in itertools.permutations(NM):
+    m=dict(zip(opc,q)); v=0
+    for u,I,w in TR:
+        s=list(u)
+        try:
+            for o,x,y in I: ap(s,m[o],x,y)
+        except IndexError: v=9**9;break
+        v+=sum(s[ex[e]]!=w[e] for e in range(N))
+        if v>400: break
+    res.append((v,q))
+res.sort(); print(res[:3]); m=dict(zip(opc,res[0][1])); s=[0]*N
+for e in range(N): s[ex[e]]=term[e]
+for o,x,y in reversed(prog): ap(s,m[o],x,y,1)
+J=lambda v:','.join(map(str,v)); print(bytes(s))
+finish(5,[A1,f"{bytes(s).hex()}|{J(g for _,g,_ in pk)}|{J(q for _,_,q in pk)}|{J(ex)}|{','.join(f'{o}:{m[o]}' for o in opc)}"])
+```
+
+### s6.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+random.seed(1); a,b=load(6); C=obs(a); Q=obs(a,1); h=bytes.fromhex
+s,ex,m=vm([(h(t['before']),t['instructions'],h(t['exported_after'])) for t in C['compound_traces']],Q['instructions'],h(Q['exported_terminal']))
+finish(6,[f"{s.hex()}|{','.join(map(str,ex))}|{','.join(f'{o}:{m[o]}' for o in sorted(m))}",ghost(obs(b))])
+```
+
+### s7.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+random.seed(1); a,b=load(7); finish(7,[spectrum(a),recurrence(obs(b))])
+```
+
+### s8.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(8); j=obs(a)
+pk=[]
+for s in range(4):
+    (n,f,m)=max((c[1],f,c[0]) for f in range(4) for c in collections.Counter(y[s]^x[f] for x,y in j['assembly']).most_common(1)); pk.append((f,m)); print(s,f,m,n,end='; ')
+def un(y):
+    r=[0]*4
+    for s,(f,m) in enumerate(pk): r[f]=y[s]^m
+    return r
+def st(s,o,x,inv):
+    a,b,c=x
+    if o=='X': s[a]^=s[b]^s[c]
+    elif o=='D': d=s[b]-s[c]; s[a]=(s[a]-d if inv else s[a]+d)&255
+    elif o=='R': k=s[b]&7; k=-k%8 if inv else k; s[a]=(s[a]<<k|s[a]>>(8-k))&255
+    else: s[a],s[b]=s[b],s[a]
+T=[(u,[un(i) for i in I],w) for u,I,w in j['traces']]; m=opfit(T,st,'XDRS')
+A1=bytes(unwind([un(i) for i in j['program']],m,st,j['terminal'])).hex()
+j=obs(b); W=65535
+def st2(s,o,x,inv):
+    a,b=x
+    if o=='XOR':s[a]^=b
+    elif o=='ADD':s[a]=s[a]+(-b if inv else b)&W
+    elif o=='ROT':k=(-b if inv else b)%16;s[a]=(s[a]<<k|s[a]>>(16-k))&W
+    elif o=='SWAP':s[a],s[b]=s[b],s[a]
+    elif o=='MIX':s[a]=s[a]+(-s[b] if inv else s[b])&W
+    elif o=='MUL':s[a]=s[a]*(pow(2*b+1,-1,65536) if inv else 2*b+1)&W
+    else:s[a]^=s[b]&0xfff0
+m=opfit(j['probes'],st2,['XOR','ADD','ROT','SWAP','MIX','MUL','ANDXOR'])
+finish(8,[A1,','.join(map(str,unwind(j['program'],m,st2,j['terminal'])))])
+```
+
+### s9.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(9); j=obs(a); s=[int(v) for v in j['terminal']]
+for i,k,c in reversed(j['operations']): s[i]-=c*s[k]**2
+j=obs(b); inv={z:y for _,y,z in j['probes']}
+finish(9,[','.join(map(str,s)),','.join(str(inv[t]) for t in j['target'])])
+```
+
+### s10.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(10); finish(10,[mealy(a),trellis(b)])
+```
+
+### s11.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(11); j=obs(a); p=j['p']; N=len(j['terminal']); G=collections.defaultdict(list)
+for l,x,y in j['probes']: G[l].append((x,y))
+M={}
+for l,P in G.items():
+    r=[]
+    for i in range(N):
+        Q=[(x,(y[i]-x[i])%p) for x,y in P if all(x[k]==y[k] for k in range(N) if k!=i)]
+        for k in range(N):
+            if k==i: continue
+            for (x,u),(z,v) in itertools.combinations(Q,2):
+                if x[k]!=z[k]:
+                    A=(u-v)*pow(x[k]-z[k],-1,p)%p; B=(u-A*x[k])%p
+                    if A: r.append((sum((A*w[k]+B-d)%p==0 for w,d in Q),i,k,A,B))
+    r=sorted(set(r),reverse=True); print(l,len(P),r[0],r[1][0]); M[l]=r[0][1:]
+s=list(j['terminal'])
+for l in reversed(j['program']): i,k,A,B=M[l]; s[i]=(s[i]-A*s[k]-B)%p
+finish(11,[','.join(map(str,s)),circ(obs(b))])
+```
+
+### s12.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+random.seed(1); a,b=load(12); j=obs(a); p=2**31-1; w,h=j['width'],j['height']; M=j['measurements']
+base=[[int(i//w==r) for i in range(w*h)]+[j['row_totals'][r]] for r in range(h)]+[[int(i%w==c) for i in range(w*h)]+[j['column_totals'][c]] for c in range(w)]
+while 1:
+    s,nl=solve_mod(base+[m['mask']+[m['reading']] for m in random.sample(M,25)],p)
+    if nl==0 and max(s)<=j['max_cell']:
+        bad=[m['id'] for m in M if sum(u*v for u,v in zip(m['mask'],s))!=m['reading']]
+        if len(bad)==j['faults']: break
+A1=''.join(map(str,s))+'|'+','.join(sorted(bad))
+j=obs(b); p=j['p']; F={}
+for l in set(j['program']):
+    P=[(x,y) for c,x,y in j['probes'] if c==l]
+    r=collections.Counter((A,(y-A*x)%p) for (x,y),(u,v) in itertools.combinations(P,2) if x!=u for A in [(y-v)*pow(x-u,-1,p)%p]).most_common(2); print(l,len(P),r); F[l]=r[0][0]
+x=j['terminal']
+for l in reversed(j['program']): A,B=F[l]; x=(x-B)*pow(A,-1,p)%p
+finish(12,[A1,str(x)])
+```
+
+### s13.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(13); j=obs(a); F=collections.defaultdict(collections.Counter);G=collections.defaultdict(collections.Counter)
+for x,y in j['probes']: F[x&15][x>>4^y>>4]+=1; G[y>>4][(x^y)&15]+=1
+print(len(F),len(G),max(len(v) for v in [*F.values(),*G.values()])); F={k:v.most_common(1)[0][0] for k,v in F.items()};G={k:v.most_common(1)[0][0] for k,v in G.items()}
+o=[]
+for y in j['target']: L=y>>4;R=(y&15)^G[L]; o.append((L^F[R])<<4|R)
+A1=bytes(o).rstrip(b'\0').decode()
+j=obs(b); C=j['costs'];n=len(C);N=[[] for _ in C]
+for u,v in j['edges']: N[u].append(v);N[v].append(u)
+lb=[0]*(n+1)
+for i in range(n-1,-1,-1): lb[i]=lb[i+1]+min(C[i])
+best=(10**9,()); col=[-1]*n
+def go(i,c):
+    global best
+    if c+lb[i]>best[0]: return
+    if i==n: best=min(best,(c,tuple(col))); return
+    for k in range(4):
+        if all(col[u]!=k for u in N[i] if u<i): col[i]=k; go(i+1,c+C[i][k]); col[i]=-1
+go(0,0); print(best)
+finish(13,[A1,f"{best[0]}|{''.join(map(str,best[1]))}"])
+```
+
+### s14.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+random.seed(1); a,b=load(14); j=obs(a); V=j['nodes'];n=len(V);T=j['probe_tests'];p=2**31-1
+pm=collections.Counter(tuple(c.index(v) for v in e) for c,e in j['label_calibration'] if sorted(c)==sorted(e)).most_common(2); print(pm[0][1],pm[1][1]); pm=pm[0][0]
+A=[None]*n
+for o in range(n):
+    while 1:
+        s,nl=solve_mod([t['probe']+[t['measured'][o]%p] for t in random.sample(T,n)],p)
+        if nl==0 and set(s)<={0,1} and sum(sum(u*v for u,v in zip(s,t['probe']))!=t['measured'][o] for t in T)<=j['max_corrupt_per_channel']: break
+    A[pm[o]]=s
+assert all(A[i][k]==A[k][i] for i in range(n) for k in range(n)) and not any(A[i][i] for i in range(n)); E=[f'{V[i]}>{V[k]}' for i in range(n) for k in range(i+1,n) if A[i][k]]; print(len(E),'edges, symmetric')
+finish(14,[','.join(E)+'|'+','.join(map(str,pm)),kernel(b)])
+```
+
+### s15.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+a,b=load(15); j=obs(a); T=j['transition_cost'];E=j['emission_cost'];O=j['observations'];S8=range(len(T)); INF=10**9
+D=[[0 if s==j['terminal'] else INF for s in S8]]   # cost to go after the last symbol
+for o in reversed(O): D.append([min(T[i][k]+E[k][o]+D[-1][k] for k in S8) for i in S8])
+D.reverse(); s=j['start'];p=''
+for t,o in enumerate(O): s=min(k for k in S8 if T[s][k]+E[k][o]+D[t+1][k]==D[t][s]); p+=j['states'][s]
+j=obs(b); M={(s,o):(i,n) for s,i,o,n in j['probes']}; s=0;m=''
+for o in j['target']: i,s=M[s,o]; m+=str(i)
+finish(15,[f"{D[0][load(15)[0]['observations'][0]['json']['start']]}|{p}",m])
+```
+
+### s16.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from kit import *
+import heapq
+a,b=load(16); j=obs(a); G=j['rows']; pos={c:(r,k) for r,w in enumerate(G) for k,c in enumerate(w) if c in 'SX'}
+MV={'D':(1,0),'L':(0,-1),'R':(0,1),'U':(-1,0)}
+def enter(st,ch):
+    # state = (r,c,keys,bits); keys per letter: 0 none, 1 held, 2 door open. returns (state, cost, timed gate)
+    r,c,K,B=st; r+=MV[ch][0];c+=MV[ch][1]; t=G[r][c]
+    if t=='#': return
+    if t=='!' and B!=15: return
+    if t=='%' and B&5!=5: return
+    if t=='X' and (B!=15 or K!=(2,2,2)): return
+    if t in 'abc':
+        i='abc'.index(t)
+        if K[i]==0: K=K[:i]+(1,)+K[i+1:]
+    if t in 'ABC':
+        i='ABC'.index(t)
+        if K[i]==0: return
+        K=K[:i]+(2,)+K[i+1:]
+    if t in '1234': B^=1<<int(t)-1
+    return (r,c,K,B),3 if t=='~' else 1,t=='?'
+S0=(*pos['S'],(0,0,0),0); d={S0:0}; pq=[(0,S0)]; rev=collections.defaultdict(list); best=None
+while pq:
+    t,s=heapq.heappop(pq)
+    if t>d[s]: continue
+    if s[:2]==pos['X']: best=min(best or t,t); continue
+    for ch in MV:
+        e=enter(s,ch)
+        if not e: continue
+        n,c,g=e; u=t+c; rev[n].append((s,c,g))
+        while g and u%5>1: u+=1
+        if u<=j['time_limit'] and u<d.get(n,10**9): d[n]=u; heapq.heappush(pq,(u,n))
+print('states',len(d),'time',best)
+# waiting is always allowed, so "can still finish by `best`" is just a latest-time bound per state
+goal=(*pos['X'],(2,2,2),15); L={goal:best}; pq=[(-best,goal)]
+while pq:
+    t,n=heapq.heappop(pq); t=-t
+    if t<L[n]: continue
+    for s,c,g in rev[n]:
+        u=t
+        while g and u%5>1: u-=1
+        u-=c
+        if u>=d[s] and u>L.get(s,-1): L[s]=u; heapq.heappush(pq,(-u,s))
+s=S0;t=0;p=''
+while s!=goal:
+    for ch in 'DLRUW':
+        if ch=='W': n,u,g=s,t+1,False
+        else:
+            e=enter(s,ch)
+            if not e: continue
+            n,c,g=e;u=t+c
+        if (g and u%5>1) or u>L.get(n,-1): continue
+        s,t=n,u;p+=ch;break
+    else: raise SystemExit('stuck')
+assert t==best; A1=f'{best}|{p}'
+j=obs(b)
+def st(s,m,x,inv):
+    a,b,c=x
+    if s[b]%m<s[c]%m: s[a]=(s[a]-s[b] if inv else s[a]+s[b])&255
+    else: s[a]^=s[c]
+m=opfit(j['probes'],st,[3,5,7,11]); finish(16,[A1,bytes(unwind(j['program'],m,st,j['terminal'])).hex()])
+```

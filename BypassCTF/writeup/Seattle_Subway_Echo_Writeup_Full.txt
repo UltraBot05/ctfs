@@ -1,0 +1,1025 @@
+# Seattle Subway Echo - Writeup
+
+**CTF:** BYPASS CTF
+**Category:** Forensics
+**Points:** 150
+**Author:** jasuskixd
+**Flag:** `BYPASS_CTF{7h3_w4ll5_wh15p3r_84ck}`
+
+Given: `Seattle_Subway_Echo.wav`. Scripts: `Seattle Subway Echo/`.
+
+## TL;DR
+
+1. The WAV has two extra RIFF chunks: `bCFG` (instructions) and `bDAT` (encrypted archive).
+2. Undo the echo in the 0.098 s of audio to get a hex token. The token decrypts `bDAT` into a second WAV.
+3. The second WAV is dual-tone Base32. It decodes to a `DISPATCH-...` string.
+4. That string opens a chain of 19 stages. Stages 1-18 have two puzzles each, and the answers key the next stage. Stage 19 is the flag.
+
+## 1. Extra chunks
+
+The file is 425,414 bytes but the audio is 6,272 bytes. Walking the chunks:
+
+```text
+fmt       16
+data    6272    stereo, 16-bit, 16 kHz, 1568 frames
+bCFG    3145    JSON
+bDAT  415936    7.9996 bits/byte, encrypted
+```
+
+`bCFG` describes the audio layout and how `bDAT` is encrypted.
+
+## 2. Removing the echo (s0.py)
+
+The audio is 14 segments of 112 frames. Two sources are recorded by two microphones. In each segment:
+
+- frame 0: source 0 alone emits an impulse of 100
+- frame 20: source 1 alone emits an impulse of 100
+- frame 40 onward: both sources emit data, one symbol pair every 4 frames, 14 pairs
+
+### Echo response
+
+```text
+H[d][mic][0] = y[0  + d][mic] / 100
+H[d][mic][1] = y[20 + d][mic] / 100        d = 0..13
+```
+
+Why: an isolated impulse records the echo pattern directly. The maximum delay is 13 frames, so the first echo ends before the second impulse.
+
+### Inverting it
+
+```text
+y[t] = sum over d of H[d] * x[t-d]
+x[t] = H[0]^-1 * ( y[t] - sum over d>=1 of H[d] * x[t-d] )
+```
+
+Why: earlier samples are already known at time t, so their echoes can be subtracted. What is left is a 2x2 system. The solver uses `Fraction`, because each result feeds the next one and float error would build up.
+
+### Reading the token
+
+```text
+high nibble = x0 / 70 + 8
+low nibble  = x1 / 70 + 8
+```
+
+Why: given in `bCFG`. All 392 values are exact multiples of 70, which confirms the inversion. 14 segments x 14 bytes gives a 196-byte token, written as 392 lowercase hex characters.
+
+### Decrypting bDAT
+
+```text
+key    = SHA256(token as ASCII)
+stream = HMAC-SHA256(key, nonce || u32be(counter)), counter from 0
+plain  = zlib_inflate(bDAT XOR stream)
+```
+
+The output is 427,694 bytes and matches the SHA-256 in `bCFG`. It is another WAV.
+
+## 3. Inner WAV (chain.py)
+
+It has chunks `ecOR` (JSON) and `ecAR` (19 length-prefixed ciphertexts). The audio is mono, 8 kHz, in 384-sample blocks.
+
+### Dual-tone Base32
+
+```text
+symbol = (strongest FFT bin in 12..19, strongest FFT bin in 32..39)
+```
+
+Why: the first 32 blocks are a pilot sending `A-Z2-7` in order, so they give the pair-to-letter table. The remaining 92 blocks decode to:
+
+```text
+DISPATCH-056C3A5BCCB80AF4F448202B60023B0B7C2BD61C4EA6D1E6
+```
+
+The CRC32 matches `dispatch_crc`.
+
+### Stage key
+
+```text
+stream  = SHAKE256("EC" || u32be(stage) || previous)
+plain   = zlib_inflate(ciphertext XOR stream)
+previous = stage 1: the dispatch string
+           after:   the stage's answers joined by LF, no trailing LF
+```
+
+Why this helps: a wrong answer gives garbage that does not inflate, so every stage checks the one before it. Most puzzles also carry a CRC32 or SHA-256.
+
+## 4. The 18 puzzle stages (s1.py - s18.py)
+
+The exact answer format is printed in each record. Three methods cover most of them:
+
+- **RANSAC**: solve from a small random subset, keep the model that breaks only the stated number of samples.
+- **Berlekamp-Welch**: recover a polynomial when some of its values are wrong.
+- **Majority vote**: when each unknown is measured several times.
+
+| Stage | Record | Method |
+|---|---|---|
+| 1 | Rational Refraction | Berlekamp-Welch for a rational function, cancel the common factor, 12 faults |
+| 1 | Rotated Bit Bus | Match each output bit to an input bit and polarity, fewest errors |
+| 2 | Prism Matrix | Port order by majority, affine map mod 31 by RANSAC, undo the block chaining |
+| 2 | Broken Telegraph | Try 24 length assignments x burst positions, canonical Huffman decode, CRC32 |
+| 3 | Resonance Kernel | 9 taps + bias by RANSAC, try 96 rotations, CRC32 |
+| 3 | Fractional Press | Arithmetic decoding with exact fractions |
+| 4 | Differential Phase | FFT phase difference between blocks, pilot gives the dibit map |
+| 4 | Unwritten Parities | Linear system over GF(2) |
+| 5 | Numbered Shares | Find x from the two position fields, then Berlekamp-Welch, 9 faults |
+| 5 | State Echo | Output table from first emissions, next state by majority on second emissions |
+| 6 | Chirp Alphabet | Fit the chirp slope of each 79-sample block |
+| 6 | Reordered Alphabet | Base32 alphabet from the examples, keep CRC-valid records |
+| 7 | Lane Permutation | Byte position and XOR mask per lane by majority |
+| 7 | Phantom Clock | Brute force initial x, v and divisor, filter on final position, vote on sensor bias |
+| 8 | Binary Lattice | GF(2) RANSAC per output bit, invert the 20x20 affine map |
+| 8 | Textile Codec | Expand runs of MTF indices, undo MTF and BWT, follow the CRC parent chain |
+| 9 | Eight-Lane Stegogram | Bit permutation + mask, then Hamming(7,4) |
+| 9 | Circular Multiplication | Solve the 17-tap kernel mod 257, invert the convolution |
+| 10 | Residue Chronicle | Calibrate each channel, CRT on random subsets of 16, 5 false channels |
+| 10 | Field of Mirrors | Vote for the prime, then see "Unordered pairs" below |
+| 11 | Differential Stream | Undo XOR delta, keep CRC-valid frames, follow parent links |
+| 11 | Quadrature Watermark | One or two active FFT bins per block, pilot gives the map |
+| 12 | Frozen Recurrence | Order-11 recurrence by RANSAC on the first new sample of each trace |
+| 12 | Phase Mesh | Vote on each node's phase over all two-step paths, 260 false edges |
+| 13 | Column Cipher | Find the position permutation that gives a consistent substitution |
+| 13 | Quiet Carrier | Despread by code and start offset, deinterleave, Hamming(7,4), CRC32 |
+| 14 | Unglossed Register | Remove impossible splits until each symbol has one string |
+| 14 | Trellis Echo | Brute force mask + polarity per channel, Viterbi decode |
+| 15 | Carry Cipher | a from sample differences, then brute force the restart value |
+| 15 | Sheared Codebook | Bit order and polarity by fewest errors, Hamming(7,4), CRC32 |
+| 16 | Nonlinear Parity | 37 monomials of degree <= 2 per output bit, GF(2) RANSAC |
+| 16 | Interaction Ghost | RANSAC over all 15 feature pairs, 14 false rows |
+| 17 | Archive of Echoes | Parse each fragment as both formats, search the parent chain, SHA-256 picks the path |
+| 17 | Parity Cathedral | See "Unordered pairs" below, 9 false pairs |
+| 18 | Scarred Inscription | Edit the copies toward the smallest total edit distance, CRC32 |
+| 18 | Spectrum Card | Tone pairs from training (clock factor 0.975), search start and symbol length |
+
+### Unordered pairs (stages 10 and 17)
+
+```text
+S = f + g        P = f * g
+(f - g)^2 = S^2 - 4P
+f, g = (S +- sqrt(S^2 - 4P)) / 2
+```
+
+Why: we do not know which value belongs to f or g, but their sum and product do not depend on the order. Berlekamp-Welch recovers S and P as polynomials, and a polynomial square root separates f and g.
+
+Stage 19 has no puzzle. It decrypts to:
+
+```text
+BYPASS_CTF{7h3_w4ll5_wh15p3r_84ck}
+```
+
+## Traps
+
+- **Stage 5, State Echo:** elimination alone gets nowhere, because every state stays possible. The noisy second emissions are needed as votes.
+- **Stage 6, Chirp Alphabet:** comparing blocks directly with the pilot gives a wrong message. Each block has its own starting phase, so compare slopes.
+- **Stage 8, Textile Codec:** a run is a repeated MTF *index*, not a repeated character. Each repeat needs its own move-to-front step. Doing it the other way makes 10 of the 16 blocks fail CRC, which looks like damaged data.
+- **Stage 13, Quiet Carrier:** the second frame also has a clean sync. Only the CRC32 shows which frame is real.
+
+## Reproduce
+
+Needs Python 3.10+ and numpy. From the `writeup` folder:
+
+```powershell
+python -I "Seattle Subway Echo/run_all.py" "../chall/Forensics/Seattle Subway Echo/Seattle_Subway_Echo.wav"
+```
+
+It takes about 30 seconds and prints the flag.
+
+```text
+run_all.py       runs everything in order
+s0.py            echo removal, decrypts bDAT
+chain.py         dual-tone decode, stage decryption
+lib.py           shared helpers (modular solver, Berlekamp-Welch)
+s1.py - s18.py   one script per stage
+out/             decrypted stages (sN.bin) and answers (ansN.txt)
+```
+
+Once `out/` exists, any stage can be run alone, for example `python -I s8.py`.
+
+## Full solver
+
+Save each block under its file name in one folder, then run `run_all.py` as shown in Reproduce.
+
+### run_all.py
+
+```python
+# python -I run_all.py <Seattle_Subway_Echo.wav>   (needs numpy)
+import sys,os,subprocess
+D=os.path.dirname(os.path.abspath(__file__)); O=os.path.join(D,'out'); os.makedirs(O,exist_ok=True)
+def run(f,*a):
+    r=subprocess.run([sys.executable,'-I',os.path.join(D,f),*a],capture_output=True,text=True,encoding='utf-8')
+    if r.returncode: sys.exit(f'{f} failed\n{r.stdout[-1500:]}\n{r.stderr}')
+    print(f,'ok',flush=True)
+run('s0.py',os.path.abspath(sys.argv[1]),O)   # echo removal -> out/1.bin (inner WAV)
+run('chain.py',D)                             # dispatch -> out/s1.bin
+for i in range(1,19): run(f's{i}.py')         # answers of stage i -> out/s{i+1}.bin
+flag=open(os.path.join(O,'s19.bin'),'rb').read().decode(); assert flag.startswith('BYPASS_CTF{') and flag.endswith('}')
+print(flag)
+```
+
+### s0.py
+
+```python
+import sys,struct,json,hmac,hashlib,zlib,os
+from fractions import Fraction as F
+import numpy as np
+def chunks(d):
+    p=12;r={}
+    while p+8<=len(d):
+        n=struct.unpack('<I',d[p+4:p+8])[0]; r[d[p:p+4]]=d[p+8:p+8+n]; p+=8+n+(n&1)
+    return r
+def token(c,cfg):
+    y=np.frombuffer(c[b'data'],'<i2').reshape(-1,2).astype(int).tolist(); out=[]
+    for s in sorted(cfg['capture']['segments'],key=lambda s:s['segment']):
+        Y=y[s['start_frame']:s['start_frame']+s['frames']]
+        (t0,c0,a0),(t1,c1,a1)=s['calibration_impulses']
+        D=range(14); H=[[[0,0],[0,0]] for _ in D]
+        for d in D:
+            for m in (0,1): H[d][m][c0]=F(Y[t0+d][m],a0); H[d][m][c1]=F(Y[t1+d][m],a1)
+        (a,b),(e,f)=H[0]; det=a*f-b*e; X=[]
+        for t in range(len(Y)):
+            r=[Y[t][m]-sum(H[d][m][k]*X[t-d][k] for d in range(1,min(13,t)+1) for k in (0,1) if X[t-d][k]) for m in (0,1)]
+            X.append(((f*r[0]-b*r[1])/det,(a*r[1]-e*r[0])/det))
+        for i in range(s['symbol_pairs']):
+            u,v=X[s['readout_start']+i*s['symbol_stride']]
+            assert u%70==0 and v%70==0,(s['segment'],i,u,v)
+            h,l=int(u/70)+8,int(v/70)+8; assert 0<=h<16 and 0<=l<16; out.append(h<<4|l)
+    return bytes(out).hex()
+d=open(sys.argv[1],'rb').read(); n=0
+while d[:4]==b'RIFF':
+    c=chunks(d); print(n,len(d),{k:len(v) for k,v in c.items()})
+    if b'bCFG' not in c: break
+    g=json.loads(c[b'bCFG']); A=g['archive']; print(' ',g.get('title'),'|',g['capture'].get('layout','')[:600],'|',g['capture'].get('readout'),'|',{k:v for k,v in A.items()})
+    tk=token(c,g); ct=c[g['archive_chunk'].encode()]; key=hashlib.sha256(tk.encode()).digest(); nn=bytes.fromhex(A['nonce'])
+    ks=b''.join(hmac.new(key,nn+struct.pack('>I',i),hashlib.sha256).digest() for i in range(len(ct)//32+1))
+    d=zlib.decompress(bytes(a^b for a,b in zip(ct,ks)))
+    print('  token',tk,'sha ok',hashlib.sha256(d).hexdigest()==A['sha256'],len(d)==A['bytes'])
+    n+=1; open(f'{sys.argv[2]}/{n}.bin','wb').write(d)
+print(n,d[:300])
+```
+
+### chain.py
+
+```python
+import sys,struct,json,hashlib,zlib,base64,numpy as np
+S=sys.argv[1]
+d=open(S+'/out/1.bin','rb').read();p=12;c={}
+while p+8<=len(d):
+    n=struct.unpack('<I',d[p+4:p+8])[0]; c[d[p:p+4]]=d[p+8:p+8+n]; p+=8+n+(n&1)
+x=np.frombuffer(c[b'data'],'<i2').astype(float).reshape(-1,384)
+f=abs(np.fft.rfft(x,axis=1)); s=list(zip(f[:,12:20].argmax(1).tolist(),f[:,32:40].argmax(1).tolist()))
+m=dict(zip(s[:32],'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')); assert len(m)==32
+t=''.join(m[q] for q in s[32:]); disp=base64.b32decode(t+'='*(-len(t)%8))
+assert zlib.crc32(disp)==json.loads(c[b'ecOR'])['dispatch_crc']
+A=c[b'ecAR'];p=0;cts=[]
+while p<len(A):
+    n=struct.unpack('>I',A[p:p+4])[0]; cts.append(A[p+4:p+4+n]); p+=4+n
+def dec(i,prev):
+    ct=cts[i-1]; k=hashlib.shake_256(b'EC'+struct.pack('>I',i)+prev).digest(len(ct))
+    return zlib.decompress(bytes(a^b for a,b in zip(ct,k)))
+def records(b):
+    assert b[:4]==b'LNP3',b[:80]; p=4;r=[]
+    while p<len(b):
+        n=struct.unpack('<I',b[p:p+4])[0]; r.append(json.loads(b[p+4:p+4+n])); p+=4+n
+    return r
+if __name__=='__main__':
+    print(disp,[len(q) for q in cts]); b=dec(1,disp); open(S+'/out/s1.bin','wb').write(b); r=records(b); print(len(b),len(r))
+    for q in r[:3]: print(json.dumps(q)[:5000]);print()
+    for q in r[3:]: print(json.dumps(q)[:600]);print()
+```
+
+### lib.py
+
+```python
+import sys,os,json,hashlib
+sys.stdout.reconfigure(encoding="utf-8")
+S=os.path.dirname(os.path.abspath(__file__)).replace('\\','/')
+sys.argv=['x',S]; sys.path.insert(0,S)
+from chain import dec,records,disp
+def load(i):return records(open(f'{S}/out/s{i}.bin','rb').read())
+def obs(r,k=0):
+    o=r['observations'][k]; return o['json']
+def finish(i,ans):
+    for a,r in zip(ans,load(i)):
+        for o in r['observations']:
+            h=isinstance(o.get('json'),dict) and o['json'].get('answer_sha256')
+            if h: print(r['record'],'sha',hashlib.sha256(a.encode()).hexdigest()==h)
+    prev='\n'.join(ans).encode(); print(ans if len(prev)<3000 else prev[:500]); b=dec(i+1,prev)
+    open(f'{S}/out/s{i+1}.bin','wb').write(b); open(f'{S}/out/ans{i}.txt','wb').write(prev); show(i+1)
+def solve_mod(M,p):
+    # M augmented; returns one solution, nullity
+    M=[r[:] for r in M]; n=len(M[0])-1; r=0; piv=[]
+    for c in range(n):
+        q=next((i for i in range(r,len(M)) if M[i][c]%p),None)
+        if q is None: continue
+        M[r],M[q]=M[q],M[r]; v=pow(M[r][c],-1,p); M[r]=[a*v%p for a in M[r]]
+        for i in range(len(M)):
+            if i!=r and M[i][c]:
+                k=M[i][c]; M[i]=[(a-k*b)%p for a,b in zip(M[i],M[r])]
+        piv.append(c); r+=1
+    if any(M[i][n]%p for i in range(r,len(M))): return None,None
+    x=[0]*n
+    for i,c in enumerate(piv): x[c]=M[i][n]
+    return x,n-r
+def summ(v,d=0):
+    if isinstance(v,dict):
+        it=list(v.items()); s=', '.join(f'{k}: {summ(x,d+1)}' for k,x in it[:40]); return '{'+s+(f' ...({len(it)} keys)' if len(it)>40 else '')+'}'
+    if isinstance(v,list):
+        t=json.dumps(v)
+        if len(t)<=700: return t
+        k=6 if v and isinstance(v[0],(dict,list)) else 40
+        return f'[len {len(v)}: '+', '.join(summ(x,d+1) for x in v[:k])+' ...]'
+    t=json.dumps(v); return t if len(t)<1500 else f'<str len {len(v)}> '+t[:400]+'...'
+def show(i):
+    b=open(f'{S}/out/s{i}.bin','rb').read(); print('=== STAGE',i,len(b))
+    if b[:4]!=b'LNP3': print(b[:500]); return
+    for r in records(b):
+        print('##',r['record'],'\n'+r['specification'],[k for k in r if k not in('record','specification','observations')])
+        for o in r['observations'][:7]: print('  -',summ(o))
+        if len(r['observations'])>7: print('  ... total obs',len(r['observations']),[o.get('name') for o in r['observations'][7:]][-12:])
+def pdiv(a,b,p):
+    a=a[:];q=[0]*(len(a)-len(b)+1);iv=pow(b[-1],-1,p)
+    for i in range(len(q)-1,-1,-1):
+        q[i]=a[i+len(b)-1]*iv%p
+        for k,v in enumerate(b): a[i+k]=(a[i+k]-q[i]*v)%p
+    while a and not a[-1]: a.pop()
+    return q,a
+def bw(pts,deg,e,p):
+    s,nl=solve_mod([[pow(x,k,p) for k in range(deg+e+1)]+[-y*pow(x,k,p)%p for k in range(e)]+[y*pow(x,e,p)%p] for x,y in pts],p)
+    q,r=pdiv(s[:deg+e+1],s[deg+e+1:]+[1],p); assert not r
+    ev=lambda x:sum(v*pow(x,k,p) for k,v in enumerate(q))%p
+    return q,[x for x,y in pts if ev(x)!=y]
+```
+
+### s1.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+a,b=load(1); j=obs(a); p=j['prime']; R=j['rows']
+def pdiv(a,b):
+    a=a[:];q=[0]*(len(a)-len(b)+1);iv=pow(b[-1],-1,p)
+    for i in range(len(q)-1,-1,-1):
+        q[i]=a[i+len(b)-1]*iv%p
+        for k,v in enumerate(b): a[i+k]=(a[i+k]-q[i]*v)%p
+    while a and not a[-1]: a.pop()
+    return q,a
+def gcd(a,b):
+    while b: a,b=b,pdiv(a,b)[1]
+    return a
+M=[[pow(x,k,p) for k in range(18)]+[-y*pow(x,k,p)%p for k in range(16)]+[y*pow(x,16,p)%p] for x,y in R]
+s,nl=solve_mod(M,p); print('null',nl); P,Q=s[:18],s[18:]+[1]
+g=gcd(P,Q); N=pdiv(P,g)[0]; D=pdiv(Q,g)[0]; iv=pow(D[-1],-1,p); N=[v*iv%p for v in N]; D=[v*iv%p for v in D]
+ev=lambda c,x:sum(v*pow(x,k,p) for k,v in enumerate(c))%p
+bad=sorted(x for x,y in R if ev(N,x)!=y*ev(D,x)%p); print(len(N),len(D),len(bad)); assert len(bad)==12
+A1='|'.join(','.join(map(str,v)) for v in (N,D,bad))
+j=obs(b); pr=j['probes']; mp=[]
+for o in range(32):
+    best=sorted(((sum((x>>i&1)^(y>>o&1)^m for x,y in pr),i,m) for i in range(32) for m in (0,1)))[:2]; mp.append(best[0]); assert best[0][0]<best[1][0]-5
+print(sum(q[0] for q in mp),len({q[1] for q in mp}))
+A2=b''.join(sum(((y>>o&1)^m)<<i for o,(_,i,m) in enumerate(mp)).to_bytes(4,'little') for y in j['target']); print(A2)
+finish(1,[A1,A2.rstrip(b'\0').decode()])
+```
+
+### s2.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import random,zlib,itertools,collections
+a,b=load(2); C=obs(a,0); cap=obs(a,1); p=C['modulus']
+P=collections.Counter(tuple(l['canonical'].index(v) for v in l['exported']) for l in C['channel_labels']).most_common(); print(P); P=P[0][0]
+def canon(e):
+    c=[0]*6
+    for i,q in enumerate(P): c[q]=e[i]
+    return c
+sm=[(s['id'],s['stimulus'],canon(s['exported'])) for s in C['samples']]; print(len(sm))
+random.seed(1)
+while 1:
+    q=random.sample(sm,7); T=[]
+    for o in range(6):
+        s,n=solve_mod([x+[1,y[o]] for _,x,y in q],p)
+        if n!=0: break
+        T.append(s)
+    else:
+        f=lambda x:[sum(u*v for u,v in zip(t,x+[1]))%p for t in T]
+        bad=[i for i,x,y in sm if f(x)!=y]
+        if len(bad)<=9: break
+print(bad)
+pt=[];pv=cap['initial_feedback']
+for e in cap['blocks']:
+    y=canon(e); s,n=solve_mod([t[:6]+[(y[o]-t[6])%p] for o,t in enumerate(T)],p); pt+=[(u-v)%p for u,v in zip(s,pv)]; pv=y
+m=''.join(cap['alphabet'][v] for v in pt); print(m,len(m))
+for k in range(12):
+    if zlib.crc32(m[:len(m)-k].encode())==cap['crc32']: m=m[:len(m)-k]; print('crc ok',k); break
+else: print('CRC FAIL')
+A1=m+'|'+','.join(sorted(bad))
+j=obs(b); tb=[int(c) for c in j['transmitted_bits']]; L=len(tb); idx=[i for l in range(4) for i in range(l,L,4)]
+miss=sorted(k for k,v in j['partial_lengths'].items() if v is None); sols=[]
+bs=[[(s,l) for l in j['burst_lengths'] for s in range(u,v-l+1)] for u,v in j['burst_windows']]
+for pm in set(itertools.permutations(j['erased_length_multiset'])):
+    ln={**j['partial_lengths'],**dict(zip(miss,pm))}; code={};c=0;pl=0
+    for l,ch in sorted((l,ch) for ch,l in ln.items()):
+        c<<=l-pl; code[(l,c)]=ch; c+=1; pl=l
+    for x in bs[0]:
+        for y in bs[1]:
+            t=tb[:]
+            for s,l in (x,y):
+                for i in range(s,s+l): t[i]^=1
+            o=[0]*L
+            for v,i in zip(t,idx): o[i]=v
+            r=[];c=l=0
+            for v in o:
+                c=c*2+v;l+=1
+                if (l,c) in code: r.append(code[l,c]);c=l=0
+            if l==0 and len(r)==j['plaintext_length'] and zlib.crc32(''.join(r).encode())==j['crc32']: sols.append((''.join(r),x,y,pm))
+print(sols); r,x,y,pm=sols[0]; assert len(sols)==1
+A2=f"{r}|{x[0]}:{x[1]},{y[0]}:{y[1]}|"+','.join(f'{c}:{l}' for c,l in zip(miss,pm))
+finish(2,[A1,A2])
+```
+
+### s3.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import random,zlib
+from fractions import Fraction as F
+a,b=load(3); C=obs(a,0); cap=obs(a,1); p=2**61-1; T=C['trials']; random.seed(1)
+while 1:
+    q=random.sample(T,10); s,n=solve_mod([x+[1,y%p] for x,y in q],p)
+    if n!=0: continue
+    s=[v-p if v>p//2 else v for v in s]
+    bad=[i for i,(x,y) in enumerate(T) if sum(u*v for u,v in zip(s,x+[1]))!=y]
+    if len(bad)<=9: break
+print(s,bad); sols=[]
+Y=cap['samples'];n=len(Y)
+for r in range(n):
+    h=cap['history_oldest_first'][:]
+    for y in Y[r:]+Y[:r]:
+        v=y-s[9]-sum(s[k]*h[-k] for k in range(1,9))
+        if not 0<=v<256: break
+        h.append(v)
+    else:
+        m=bytes(h[8:])
+        if zlib.crc32(m)==cap['message_crc32']: sols.append((r,m))
+print(sols); A1=sols[0][1].decode()+'|'+','.join(map(str,s))
+j=obs(b); W=j['weights'];al=j['alphabet'];tot=sum(W); v=F(int(j['tag_hex'],16),2**j['denominator_power']); o=''
+for _ in range(j['length']):
+    v*=tot;c=0
+    for ch,w in zip(al,W):
+        if v<c+w: break
+        c+=w
+    o+=ch; v=(v-c)/w
+print(o,zlib.crc32(o.encode())==j['crc32']); finish(3,[A1,o])
+```
+
+### s4.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,itertools,numpy as np
+a,b=load(4); j=obs(a); N=j['block_samples']; k=j['bin']
+def dib(x):
+    x=np.array(x,float).reshape(-1,N); z=np.fft.fft(x,axis=1)[:,k]; q=np.angle(z[1:]/z[:-1])/(np.pi/2); print('resid',abs(q-np.round(q)).max()); return (np.round(q).astype(int)%4).tolist()
+pl=dib(j['pilot']); T=j['pilot_text']; print(len(pl),len(T)); mp={}
+for i,c in zip(pl,T[-len(pl):]): assert mp.setdefault(i,c)==c
+print(mp); t=''.join(mp[v] for v in dib(j['target'])); A1=bytes(int(t[i:i+4],4) for i in range(0,len(t),4)); print(A1)
+J=obs(b); n=J['width']**2; kn={int(u):v for u,v in J['known'].items()}; un=[i for i in range(n) if i not in kn]
+s,nl=solve_mod([[int(u in q['cells']) for u in un]+[(q['parity']+sum(kn.get(c,0) for c in q['cells']))%2] for q in J['parities']],2); print('null',nl)
+kn.update(zip(un,s)); A2=''.join(str(kn[i]) for i in range(n)); print('crc',[zlib.crc32(A2.encode())==v for q,v in J.items() if 'crc' in q])
+finish(4,[A1.decode(),A2])
+```
+
+### s5.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,collections
+a,b=load(5); j=obs(a); p=j['p']; pts=[]
+for u,v,y in j['shares']:
+    x=[x for x in range(1,101) if (x*x+17*x+9)%p==u or (x**3+3*x)%p==v]; assert len(x)==1,(u,v,x); pts.append((x[0],y))
+q,bad=bw(pts,11,9,p); print(len(q),bad); A1=','.join(map(str,q))
+C=obs(b,0); R=obs(b,1); St=C['states']; I=C['input_symbols']; O={}
+for t in C['traces']: assert O.setdefault((t['start'],t['inputs'][0]),t['outputs'][0])==t['outputs'][0]
+print(len(O)); sc=collections.defaultdict(collections.Counter)
+for t in C['traces']:
+    for n in St: sc[t['start'],t['inputs'][0]][n]+=O[n,t['inputs'][1]]==t['outputs'][1]
+T={k:v.most_common(1)[0][0] for k,v in sc.items()}
+print(len(T),min(v.most_common(2)[0][1]-v.most_common(2)[1][1] for v in sc.values()))
+bad=w=0
+for t in C['traces']:
+    s=t['start']
+    for k,i in enumerate(t['inputs']):
+        if O[s,i]!=t['outputs'][k]: bad+=k!=1; w+=k==1
+        s=T[s,i]
+    bad+=s!=t['end']
+print('hard violations',bad,'wrong seconds',w)
+s=R['initial'];m=''
+for o in R['encoded']:
+    i=next(i for i in I if O[s,i]==o); m+=i; s=T[s,i]
+print(m,s==R['terminal'],zlib.crc32(m.encode())==R['crc32'])
+h=hashlib.sha256('\n'.join(f'{s},{i},{O[s,i]},{T[s,i]}' for s in St for i in I).encode()).hexdigest()
+finish(5,[A1,m+'|'+h])
+```
+
+### s6.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,base64,numpy as np
+a,b=load(6); j=obs(a); P=np.array(j['pilot'],float); R=np.array(j['recording'],float); N=len(P)//32; assert len(R)%N==0
+P=P.reshape(32,N);R=R.reshape(-1,N); n=np.arange(N); sl=np.arange(-16,17); B=np.exp(-2j*np.pi*(14*n/N+sl[:,None]*n*n/(2*N*N)))
+fp=abs(P@B.T).argmax(1).tolist(); fr=abs(R@B.T).argmax(1).tolist(); assert len(set(fp))==32
+A1=''.join(j['alphabet'][fp.index(v)] for v in fr)
+C=obs(b,0); r=obs(b,1); mp={}
+for e in C['examples']:
+    for x,y in zip(e['encoded'],base64.b32encode(bytes.fromhex(e['raw'])).decode()): assert mp.setdefault(x,y)==y
+print(len(mp)); g={q['order']:q['content'] for q in r if zlib.crc32(q['content'].encode())==q['crc32']}; print(sorted(g),{q['order'] for q in r})
+t=''.join(mp[c] for k in sorted(g) for c in g[k]); d=base64.b32decode(t+'='*(-len(t)%8)); print(len(d),hashlib.sha256(d).hexdigest()==C['archive_sha256'])
+finish(6,[A1,d[256:304].decode()])
+```
+
+### s7.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import base64,collections,numpy as np
+a,b=load(7); C=obs(a); cal=[(bytes.fromhex(u),bytes.fromhex(v)) for u,v in C['calibration']]
+L=[base64.b64decode(o['base64']) for o in a['observations'][1:]]; W=[bytearray(8) for _ in L[0]]; used=set()
+for o in range(8):
+    (n,i,m)=max((c[1],i,c[0]) for i in range(8) for c in collections.Counter(v[o]^u[i] for u,v in cal).most_common(1)); used.add(i); assert n>=len(cal)-4
+    for w,x in zip(W,L[o]): w[i]=x^m
+d=b''.join(W)[:C['size']]; print(len(used),hashlib.sha256(d).hexdigest()==C['archive_sha256']); A1=d[256:304].decode()
+j=obs(b); imp=j['impulses']; rd=[(r['tick'],r['sensor']) for r in j['readings']]; sols=[]
+X0,V0=[g.ravel() for g in np.meshgrid(np.arange(-150,151),np.arange(-50,51),indexing='ij')]
+for dv in range(j['divisors'][0],j['divisors'][1]+1):
+    x=X0.copy();v=V0.copy();H=[]
+    for q in imp: v=v+q-x//dv; x=x+v; H.append(x)
+    H=np.array(H); ok=np.flatnonzero((x==j['final_position'])&(abs(v)<=460))
+    for z in ok:
+        h=H[:,z]
+        for k in range(-3,4):
+            for g in j['gain_options']:
+                r=[(t,s-g*int(h[t+k])) for t,s in rd if 0<=t+k<len(imp)]
+                bi,n=collections.Counter(q for _,q in r).most_common(1)[0]
+                if n>=len(rd)-6-2 and abs(bi)<=600: sols.append((n,int(X0[z]),int(V0[z]),dv,int(v[z]),k,g,bi,sorted(t for t,q in r if q!=bi)))
+sols.sort(reverse=True); print(len(rd),len(imp),min(rd),max(rd)); print(sols[:6]); s=sols[0]
+finish(7,[A1,','.join(map(str,s[1:8]))+'|'+','.join(map(str,s[8]))])
+```
+
+### s8.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import base64,collections,random,zlib
+a,b=load(8); j=obs(a); T=j['traces']; random.seed(2); par=lambda v:bin(v).count('1')&1
+rows=[]
+for o in range(20):
+    D=[(x|1<<20,y>>o&1) for x,y in T]
+    while 1:
+        q=random.sample(D,24); B=[]
+        for x,y in q:   # row-reduce with tag
+            v=x|y<<21
+            for p,w in B:
+                if v>>p&1: v^=w
+            lo=v&((1<<21)-1)
+            if lo:
+                p=lo.bit_length()-1; B=[(pp,w^v if w>>p&1 else w) for pp,w in B]+[(p,v)]
+            elif v: break
+        else:
+            if len(B)<21: continue
+            m=sum(1<<p for p,w in B if w>>21&1)
+            if sum(par(m&x)!=y for x,y in D)<=j['max_faults_per_output_bit']: rows.append(m); break
+res=[]
+for c in j['capture']:
+    s,n=solve_mod([[m>>i&1 for i in range(20)]+[(m>>20&1)^(c>>o&1)] for o,m in enumerate(rows)],2); assert n==0; res.append(sum(v<<i for i,v in enumerate(s)))
+A1=','.join(f'{v:05x}' for v in res)
+card=obs(b,0); w=obs(b,1)['witnesses']; tab=[0]*95
+for q in w: tab[q['index']]=collections.Counter(q['observations']).most_common(1)[0][0]
+assert len(set(tab))==95; good={}
+for o in b['observations'][2:]:
+    d=base64.b64decode(o['base64']); crc=int.from_bytes(d[:4],'big'); n=int.from_bytes(d[4:6],'big'); par_=d[6]; r=d[7:]; t=tab[:]; out=[]
+    try:
+        for i in range(0,len(r),2):
+            assert r[i]
+            for _ in range(r[i]): c=t.pop(r[i+1]); t.insert(0,c); out.append(c)
+        assert len(out)==n
+    except Exception: continue
+    nx=sorted(range(n),key=lambda i:out[i])
+    for s in range(n):
+        i=s;m=[]
+        for _ in range(n): i=nx[i]; m.append(out[i])
+        if zlib.crc32(bytes(m))==crc: good.setdefault(bytes(m),set()).add((crc,par_)); break
+for k,v in sorted(good.items()): print(k,[(hex(c),hex(p)) for c,p in v])
+G=collections.defaultdict(list)
+for k in good: G[int(k[:2])].append(k)
+def rec(i,prev,ch):
+    if i==card['parts']: yield ch; return
+    for k in G[i]:
+        for c,p in good[k]:
+            if prev is None or p==prev&255: yield from rec(i+1,c,ch+[k])
+ch=[c for c in rec(0,None,[]) if zlib.crc32(c[-1])==card['terminal_crc32']]; print(len(ch))
+for c in ch:
+    for nm,v in (('full',b''.join(c)),('msg',b''.join(x[3:] for x in c))):
+        if hashlib.sha256(v).hexdigest()==card['archive_sha256']: print('sha ok',nm); A2=b''.join(x[3:] for x in c).decode()
+finish(8,[A1,A2])
+```
+
+### s9.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+a,b=load(9); j=obs(a); pr=j['probes']; mp=[]
+for o in range(8): mp.append(min((sum((x>>i&1)^(y>>o&1)^m for x,y in pr),i,m) for i in range(8) for m in (0,1)))
+print(mp); nb=[]
+for y in j['channel']:
+    x=sum(((y>>o&1)^m)<<i for o,(_,i,m) in enumerate(mp)); B=[0]+[x>>i&1 for i in range(7)]; s=0
+    for i in range(1,8): s^=i*B[i]
+    if s: B[s]^=1
+    nb.append(B[3]<<3|B[5]<<2|B[6]<<1|B[7])
+A1=bytes(u<<4|v for u,v in zip(nb[::2],nb[1::2])); print(A1)
+j=obs(b);p=j['p'];n=17; cv=lambda k,x:[sum(k[i]*x[(t-i)%n] for i in range(n))%p for t in range(n)]; best=(-1,)
+for x,y in j['probes']:
+    k,nl=solve_mod([[x[(t-i)%n] for i in range(n)]+[y[t]] for t in range(n)],p)
+    if nl==0: best=max(best,(sum(cv(k,u)==v for u,v in j['probes']),k))
+print(best); k=best[1]; o=[]
+for y in j['target']: o+=solve_mod([[k[(t-i)%n] for i in range(n)]+[y[t]] for t in range(n)],p)[0]
+print(o); A2=bytes(o).rstrip(b'\0'); finish(9,[A1.decode(),A2.decode()])
+```
+
+### s10.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import random,itertools,collections
+random.seed(1)
+def aff(P,p):
+    return max((sum((g*x+(y1-g*x1)-y)%p==0 for x,y in P),g,(y1-g*x1)%p) for (x1,y1),(x2,y2) in itertools.combinations(P,2) if (x1-x2)%p for g in [(y1-y2)*pow(x1-x2,-1,p)%p])
+a,b=load(10); cap=obs(a,0); cal=obs(a,1); rs=[]; R={r['channel']:r['captured'] for r in cap['records']}
+for c in cal['channels']:
+    p=c['modulus'];n,g,h=aff(c['test_vectors'],p); assert n>=11; rs.append((c['channel'],p,(R[c['channel']]-h)*pow(g,-1,p)%p))
+while 1:
+    N=0;M=1
+    for _,p,r in random.sample(rs,16): N+=M*((r-N)*pow(M,-1,p)%p); M*=p
+    if N<2**150:
+        bad=[c for c,p,r in rs if N%p!=r]
+        if len(bad)<=5: break
+print(hashlib.sha256(N.to_bytes(19,'big')).hexdigest()==cap['sha256'],bad); A1=f"{N}|{','.join(sorted(bad))}"
+B=obs(b,0);m=obs(b,1); lo,hi=B['prime_interval']; D=m['degree']
+p=max((sum((x*y+c-r)%q==0 for x,y,c,r in B['register_tests']),q) for q in range(lo,hi+1) if all(q%d for d in range(2,258))); print(p); p=p[1]
+n,g,h=aff(B['tag_calibration'],p); print(n,len(B['tag_calibration']),g,h)
+rows=[((r['tag']-h)*pow(g,-1,p)%p,*r['pair']) for r in m['rows']]; e=m['corrupted_pairs']
+Sm,b1=bw([(x,(u+v)%p) for x,u,v in rows],D,e,p); Pr,b2=bw([(x,u*v%p) for x,u,v in rows],2*D,e,p); print(sorted(b1)==sorted(b2),len(b1))
+mul=lambda a,b:[sum(a[i]*b[k-i] for i in range(len(a)) if 0<=k-i<len(b))%p for k in range(len(a)+len(b)-1)]
+Q=[(u-4*v)%p for u,v in zip(mul(Sm,Sm),Pr)]; rt=next(z for z in range(p) if z*z%p==Q[-1]); d=[0]*D+[rt]; i2=pow(2*rt,-1,p)
+for k in range(D-1,-1,-1): d[k]=(Q[k+D]-sum(d[i]*d[k+D-i] for i in range(k+1,D)))*i2%p
+assert mul(d,d)==Q; h2=pow(2,-1,p)
+f1=[(s+t)*h2%p for s,t in zip(Sm,d)]; f2=[(s-t)*h2%p for s,t in zip(Sm,d)]; assert mul(f1,f2)==Pr
+f1,f2=sorted((f1,f2)); J=lambda v:','.join(map(str,v))
+finish(10,[A1,f"{p},{g},{h}|{J(f1)}|{J(f2)}|{J(sorted(b1))}"])
+```
+
+### s11.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import struct,base64,zlib,numpy as np
+a,b=load(11); good={}
+for o in a['observations']:
+    if 'base64' not in o: card=o['json']; continue
+    d=base64.b64decode(o['base64']); s,pc,n,c=struct.unpack('>HIHI',d[:12]); k=(pc^s*41)&255; q=0; r=bytearray()
+    for x in d[12:]: q^=x^k; r.append(q)
+    if len(r)==n and zlib.crc32(r)==c: good[s,pc]=(bytes(r),c)
+out=b'';pc=0;s=0
+while (s,pc) in good: r,pc=good[s,pc]; out+=r; s+=1
+print(s,len(out),pc==card['terminal_crc'],hashlib.sha256(out).hexdigest()==card['archive_sha256']); A1=out[256:304].decode()
+j=obs(b); N=j['block_samples']; bn=j['bins']
+def sy(x):
+    f=abs(np.fft.rfft(np.array(x,float).reshape(-1,N),axis=1))[:,bn]; r=f/f.max(1)[:,None]; print(np.sort(r.ravel())[[0,-1]],r[(r>.2)].min(),r[r<=.5].max())
+    return [tuple(v) for v in (r>.5).tolist()]
+P=sy(j['pilot']); assert len(set(P))==32; mp=dict(zip(P,j['alphabet']))
+finish(11,[A1,''.join(mp[v] for v in sy(j['target']))])
+```
+
+### s12.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import random,collections
+random.seed(1); a,b=load(12); j=obs(a); p=j['modulus']; T=j['traces']
+def ev(c,s,n):
+    h=list(s)
+    for _ in range(n): h.append(sum(u*v for u,v in zip(c,reversed(h[-11:])))%p)
+    return h[11:]
+while 1:
+    q=random.sample(T,11); c,nl=solve_mod([t[10::-1]+[t[11]] for t in q],p)
+    if c and nl==0:
+        m=[sum(u!=v for u,v in zip(ev(c,t[:11],7),t[11:])) for t in T]
+        if max(m)<=1: break
+print(collections.Counter(m)); J=lambda v:','.join(map(str,v)); A1=J(c)+'|'+J(ev(c,j['terminal_seed'],j['forecast_count']))
+j=obs(b); p=j['modulus']; D={}
+for r in j['readings']: D[r['a'],r['b']]=r['delta']; D[r['b'],r['a']]=-r['delta']
+A,v=j['anchor']; ph={}
+for n in j['nodes']:
+    if n==A: ph[n]=v; continue
+    q=collections.Counter([(v+D[A,n])%p]+[(v+D[A,k]+D[k,n])%p for k in j['nodes'] if k not in(A,n)]).most_common(2); assert q[0][1]>q[1][1]+8,q; ph[n]=q[0][0]
+bad=sorted(r['id'] for r in j['readings'] if (ph[r['b']]-ph[r['a']]-r['delta'])%p); print(len(bad),j['faults'])
+finish(12,[A1,J(ph[n] for n in j['nodes'])+'|'+J(bad)])
+```
+
+### s13.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import base64,zlib,numpy as np
+a,b=load(13); j=obs(a); n=7; inp=[None]*n; M={}
+for o in range(n):
+    c=[]
+    for i in range(n):
+        m={};ok=1
+        for x,y in j['probes']:
+            for k in range(0,len(x),n): ok&=m.setdefault(y[k+o],x[k+i])==x[k+i]
+        if ok and len(set(m.values()))==len(m): c.append(i); M.update(m)
+    assert len(c)==1,c; inp[o]=c[0]
+t=j['target']; r=['']*len(t)
+for k in range(0,len(t),n):
+    for o in range(n): r[k+inp[o]]=M[t[k+o]]
+A1=''.join(r)[:j['length']]; print(A1,''.join(r))
+f={o['name']:o for o in b['observations']}; g=lambda k:np.frombuffer(base64.b64decode(f[k]['base64']),'<i2').astype(float)
+C=f['receiver.json']['json']; cap=g('capture.i16'); pi=g('pilot.i16'); ed=np.flatnonzero(np.diff(np.r_[0,np.sign(pi),0])); runs=np.diff(ed); base=runs.min(); ex=np.flatnonzero(runs>base)+1
+print(len(cap),base,ex.tolist()); p=ex[0]; assert all(e==p*(q+1) for q,e in enumerate(ex))
+nb=16+C['payload_bytes']*14; ch=np.arange(nb*31+1); pos=ch*base+ch//p
+sync=np.array([1 if c=='1' else -1 for c in C['sync']]); lo,hi=C['start_interval']
+def search(x):
+    cs=np.r_[0,np.cumsum(x)]; R=[]
+    for s in range(lo,hi+1):
+        if s+pos[-1]>len(x): break
+        c=np.diff(cs[s+pos]).reshape(nb,31)
+        for k,code in enumerate(C['chip_candidates']):
+            y=c@np.array(code); R.append((abs(y[:16]@sync)/16,abs(y).mean(),s,k,y))
+    return sorted(R,key=lambda v:-v[1])
+R=search(cap); print([(round(u,1),round(v,1),s,k) for u,v,s,k,_ in R[:12]]); print('by sync',[(round(u,1),round(v,1),s,k) for u,v,s,k,_ in sorted(R,key=lambda v:-v[0])[:8]])
+def dem(y):
+    y=y*np.sign(y[:16]@sync); print('sync errs',(np.sign(y[:16])!=sync).sum(),'min/mean',abs(y).min()/abs(y).mean()); w=(y[16:]>0).astype(int).reshape(7,-1).T; o=[]
+    for q in w:
+        s=0
+        for i in range(7): s^=(i+1)*int(q[i])
+        q=q.copy()
+        if s: q[s-1]^=1
+        o.append(q[2]<<3|q[4]<<2|q[5]<<1|q[6])
+    d=bytes(int(u)<<4|int(v) for u,v in zip(o[::2],o[1::2])); return d,zlib.crc32(d[:-4])==int.from_bytes(d[-4:],'big')
+A2=None; seen=set()
+for u,v,s,k,y in R[:12]+sorted(R,key=lambda v:-v[0])[:8]:
+    if (s,k) in seen: continue
+    seen.add((s,k)); d,ok=dem(y); print(s,k,d,ok)
+    if ok: A2=d[:-4].decode()
+finish(13,[A1,A2])
+```
+
+### s14.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib
+a,b=load(14); L=obs(a,0); I=obs(a,1); X=[(e['gloss'],e['encoded']) for e in L['examples']]; C={}
+ch=1
+while ch:
+    ch=0
+    for g,e in X:
+        ok=[set(),set(),set()]
+        for i in range(2,5):
+            for k in range(i+2,i+5):
+                if not 2<=len(e)-k<=4: continue
+                w=(e[:i],e[i:k],e[k:])
+                if all(c not in C or v in C[c] for c,v in zip(g,w)) and all((g[x]==g[y])==(w[x]==w[y]) for x,y in((0,1),(0,2),(1,2))):
+                    for z in range(3): ok[z].add(w[z])
+        for c,o in zip(g,ok):
+            n=o&C.get(c,o)
+            if n!=C.get(c): C[c]=n; ch=1
+print({c:v for c,v in C.items() if len(v)!=1},len(C)); D={c:next(iter(v)) for c,v in C.items()}; inv={v:c for c,v in D.items()}
+m='';s=I['encoded'];i=0
+while i<len(s):
+    k=next(k for k in (2,3,4) if s[i:i+k] in inv); m+=inv[s[i:i+k]]; i+=k
+print(len(m)==I['symbol_count'],zlib.crc32(m.encode())==I['crc32']); A1=m+'|'+','.join(D[c] for c in L['symbols'])
+E=obs(b,0);K=obs(b,1); par=lambda v:bin(v).count('1')&1; xs=[]; ys=[]
+for t in K['training']:
+    h=0
+    for n,c in enumerate(t['input']): x=h<<1|int(c); h=x&15; xs.append(x); ys.append(t['output'][3*n:3*n+3])
+mk=[]
+for c in range(3):
+    r=sorted((sum(par(x&q)^z!=int(y[c]) for x,y in zip(xs,ys)),q,z) for q in range(1,32) for z in (0,1)); print(len(xs),r[:2]); mk.append(r[0][1:])
+e=E['encoded']; st={0:(0,'')}
+for n in range(0,len(e),3):
+    ns={}
+    for h,(c,p) in st.items():
+        for q in (0,1):
+            x=h<<1|q; d=c+sum((par(x&m)^z)!=int(y) for (m,z),y in zip(mk,e[n:n+3])); k=x&15
+            if k not in ns or d<ns[k][0]: ns[k]=(d,p+str(q))
+    st=ns
+c,p=st[0]; p=p[:-E['tail_bits']]; d=int(p,2).to_bytes(len(p)//8,'big'); print(c,d,len(d),zlib.crc32(d[:-4])==int.from_bytes(d[-4:],'big'))
+A2=d[:-4].decode()+'|'+','.join(str(m) for m,z in mk)+'|'+''.join(str(z) for m,z in mk)
+finish(14,[A1,A2])
+```
+
+### s15.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,collections
+a,b=load(15); j=obs(a); p=257; best=(-1,)
+def enc(a,b,s,x):
+    o=[]
+    for v in x: y=(a*v+b+s)%p; s=(3*s+5*v+y)%p; o.append(y)
+    return o
+pr=j['probes']; cc=collections.Counter()
+for i in range(len(pr)):
+    for k in range(i):
+        u,v=pr[i],pr[k]; d=u[0][0]-v[0][0]
+        if d%p: A=(u[1][0]-v[1][0])*pow(d,-1,p)%p; cc[A,(u[1][0]-A*u[0][0])%p]+=1
+print(cc.most_common(2)); A,c=cc.most_common(1)[0][0]
+best=sorted(((sum(enc(A,c-s,s,x)==y for x,y in pr),s) for s in range(1,p)),reverse=True)[:2]; print(best); s=best[0][1]; B=(c-s)%p; m=[]; q=s
+for y in j['target']: x=(y-B-q)*pow(A,-1,p)%p; q=(3*q+5*x+y)%p; m.append(x)
+A1=bytes(m).rstrip(b'\0').decode(); print(A1)
+cap=obs(b,0); K=obs(b,1)
+def ham(n):
+    d=[n>>3&1,n>>2&1,n>>1&1,n&1]; w=[0]*8; w[3],w[5],w[6],w[7]=d; w[1]=w[3]^w[5]^w[7]; w[2]=w[3]^w[6]^w[7]; w[4]=w[5]^w[6]^w[7]; return w[1:]
+T=[(ham(n),o) for n,o in K['training']]; mp=[]
+for o in range(7):
+    r=sorted((sum(w[i]^z!=x[o] for w,x in T),i,z) for i in range(7) for z in (0,1)); print(r[:2]); mp.append(r[0][1:])
+W=cap['word_count']; tg={t['tag']:t['actual_plane'] for t in K['plane_tags']}; pl={tg[t]:cap['bits'][k*W:(k+1)*W] for k,t in enumerate(cap['planes'])}; nb=[]
+for n in range(W):
+    w=[0]*8
+    for o,(i,z) in enumerate(mp): w[i+1]=int(pl[o][n])^z
+    s=0
+    for i in range(1,8): s^=i*w[i]
+    if s: w[s]^=1
+    nb.append(w[3]<<3|w[5]<<2|w[6]<<1|w[7])
+d=bytes(u<<4|v for u,v in zip(nb[::2],nb[1::2])); print(d,zlib.crc32(d[:-4])==int.from_bytes(d[-4:],'big'))
+finish(15,[A1,d[:-4].decode()+'|'+','.join(str(i) for i,z in mp)+'|'+''.join(str(z) for i,z in mp)])
+```
+
+### s16.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import zlib,random,itertools
+random.seed(3); a,b=load(16); j=obs(a); E=j['examples']; prs=list(itertools.combinations(range(8),2))
+def mon(x): 
+    v=1
+    for i in range(8): v|=(x>>i&1)<<(i+1)
+    for k,(i,q) in enumerate(prs): v|=((x>>i)&(x>>q)&1)<<(9+k)
+    return v
+par=lambda v:v.bit_count()&1; Mn=[mon(x) for x in range(256)]; fs=[]
+for o in range(8):
+    D=[(Mn[x],y>>o&1) for x,y in E]; best=(999,)
+    for _ in range(4000):
+        B={}; random.shuffle(D)
+        for x,y in D:
+            v=x|y<<37
+            for p,w in B.items():
+                if v>>p&1: v^=w
+            lo=v&(1<<37)-1
+            if not lo: continue
+            p=lo.bit_length()-1
+            for q in B:
+                if B[q]>>p&1: B[q]^=v
+            B[p]=v
+            if len(B)==37: break
+        m=sum(1<<p for p,w in B.items() if w>>37&1); best=min(best,(sum(par(m&x)!=y for x,y in D),m))
+        if best[0]<=12 and _>40: break
+    print(o,best[0],len(B)); fs.append(best[1])
+P=[sum(par(f&Mn[x])<<o for o,f in enumerate(fs)) for x in range(256)]; print('perm',len(set(P)))
+m=bytes(P.index(c) for c in j['ciphertext']); print(m,zlib.crc32(m)==j['crc32']); A1=m.decode()+'|'+bytes(P).hex()
+j=obs(b); R=j['rows']; p=2**61-1; found=None
+f=lambda x,u,v:[1]+x+[x[u]*x[v]]
+while not found:
+    s8=random.sample(R,8)
+    for u,v in itertools.combinations(range(6),2):
+        c,nl=solve_mod([f(r['features'],u,v)+[r['output']%p] for r in s8],p)
+        if nl!=0: continue
+        c=[q-p if q>p//2 else q for q in c]
+        if max(map(abs,c))>j['bound']: continue
+        bad=[r['id'] for r in R if sum(q*w for q,w in zip(c,f(r['features'],u,v)))!=r['output']]
+        if len(bad)<=j['corrupt_rows']: found=(u,v,c,bad)
+print(found); u,v,c,bad=found
+finish(16,[A1,f"{u},{v}|{','.join(map(str,c))}|{','.join(sorted(bad))}"])
+```
+
+### s17.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import struct,base64,zlib,collections
+a,b=load(17); card=obs(a,0); N=set()
+for o in a['observations'][1:]:
+    d=base64.b64decode(o['base64'])
+    for rev in 'AB':
+        if rev=='A': pt,od,n,c=struct.unpack('<BBHI',d[:8])
+        else: c,od,pt,n=struct.unpack('>IBBH',d[:8])
+        r=d[8:]
+        if len(r)!=n or n%2: continue
+        k=(pt^(od*29))&255; r=bytes(x^k for x in r); q=0;out=bytearray(); ok=1
+        for i in range(0,n,2):
+            ct,v=(r[i],r[i+1]) if rev=='A' else (r[i+1],r[i])
+            if not ct: ok=0;break
+            for _ in range(ct): q^=v; out.append(q)
+        if ok and zlib.crc32(out)==c: N.add((od,pt,c,bytes(out)))
+print(len(N)); T=card['blocks']; tc=card['terminal_crc32']
+ix=collections.defaultdict(list)
+for n in N: ix[n[0],n[2]&255].append(n)
+lv=[[n for n in N if n[2]==tc and n[0]==(T-1)%8]]
+for i in range(T-2,-1,-1): lv.append(list({m for n in lv[-1] for m in ix[i%8,n[1]] if i or m[1]==0}))
+lv=lv[::-1]; print([len(l) for l in lv]); A1=None;cnt=0
+def go(i,n,h,acc):
+    global A1,cnt
+    if A1: return
+    h=h.copy(); h.update(n[3]); acc=acc+[n[3]]
+    if i==T-1:
+        cnt+=1
+        if h.hexdigest()==card['archive_sha256']: A1=b''.join(acc)
+        return
+    for m in lv[i+1]:
+        if m[1]==n[2]&255: go(i+1,m,h,acc)
+for n in lv[0]: go(0,n,hashlib.sha256(),[])
+print(cnt,A1 and A1[:100])
+j=obs(b); p=j['modulus']; D=j['degree_each']; e=j['bad_pairs']; rows=[(r['x'],*r['unordered_pair']) for r in j['rows'] if r.get('unordered_pair') and None not in r['unordered_pair']]; print(len(rows))
+Sm,b1=bw([(x,(u+v)%p) for x,u,v in rows],D,e,p); Pr,b2=bw([(x,u*v%p) for x,u,v in rows],2*D,e,p); print(sorted(b1)==sorted(b2),len(b1))
+mul=lambda a,b:[sum(a[i]*b[k-i] for i in range(len(a)) if 0<=k-i<len(b))%p for k in range(len(a)+len(b)-1)]
+Q=[(u-4*v)%p for u,v in zip(mul(Sm,Sm),Pr)]; rt=next(z for z in range(p) if z*z%p==Q[-1]); d=[0]*D+[rt]; i2=pow(2*rt,-1,p)
+for k in range(D-1,-1,-1): d[k]=(Q[k+D]-sum(d[i]*d[k+D-i] for i in range(k+1,D)))*i2%p
+h2=pow(2,-1,p); f1=[(s+t)*h2%p for s,t in zip(Sm,d)]; f2=[(s-t)*h2%p for s,t in zip(Sm,d)]; assert mul(f1,f2)==Pr
+f1,f2=sorted((f1,f2)); J=lambda v:','.join(map(str,v))
+finish(17,[A1.decode(),f"{J(f1)}|{J(f2)}|{J(sorted(b1))}"])
+```
+
+### s18.py
+
+```python
+import sys,os; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+import base64,zlib,io,wave,numpy as np
+a,b=load(18); j=obs(a); al=j['alphabet']; n=j['original_length']
+def ed(a,b):
+    p=list(range(len(b)+1))
+    for i,x in enumerate(a,1):
+        q=[i]
+        for k,y in enumerate(b,1): q.append(min(p[k]+1,q[-1]+1,p[k-1]+(x!=y)))
+        p=q
+    return p[-1]
+res={}
+for r in j['records']:
+    cp=r['copies']; f=lambda s:sum(ed(s,c) for c in cp)
+    for st in cp:
+        s=st; v=f(s)
+        while 1:
+            N={s[:i]+c+s[i+1:] for i in range(len(s)) for c in al}|{s[:i]+s[i+1:] for i in range(len(s))}|{s[:i]+c+s[i:] for i in range(len(s)+1) for c in al}
+            hit=next((t for t in N|{s} if len(t)==n and zlib.crc32(t.encode())==r['crc32'] and max(ed(t,c) for c in cp)<=2),None)
+            if hit: break
+            m=min(N,key=f)
+            if f(m)>=v: break
+            s,v=m,f(m)
+        if hit: res[r['index']]=hit; break
+    print(r['index'],res.get(r['index']))
+A1=''.join(res[i] for i in range(len(j['records'])))
+O={o['name']:o for o in b['observations']}; C=O['terminal-card.json']['json']
+def rd(k):
+    w=wave.open(io.BytesIO(base64.b64decode(O[k]['base64']))); print(k,w.getparams()); return np.frombuffer(w.readframes(w.getnframes()),'<i2').astype(float),w.getframerate()
+T,fs=rd('training.wav'); X,_=rd('recording.wav'); ts=C['training_symbols']; L=len(T)//len(ts); fac=L/C['nominal_training_samples']; F=np.array(C['nominal_frequency_candidates']); print(L,fac)
+def dem(x): return np.vstack([np.zeros(len(F)),np.cumsum(x[:,None]*np.exp(-2j*np.pi*np.outer(np.arange(len(x)),F/fac/fs)),0)])
+cs=dem(T); mp={}
+for i,c in enumerate(ts):
+    e=abs(cs[(i+1)*L]-cs[i*L]); o=np.argsort(-e); mp[c]=tuple(sorted(o[:2].tolist())); assert e[o[1]]>1.5*e[o[2]],(c,e[o[:4]])
+assert len(set(mp.values()))==32; inv={v:k for k,v in mp.items()}
+cs=dem(X); ns=len(C['sync'])+C['payload_symbols']+7; pi=np.array([mp[c] for c in al]); best=[]
+def read(s,ln):
+    p=s+np.r_[0,np.cumsum(ln)]
+    if p[-1]>len(X): return None
+    E=abs(cs[p[1:]]-cs[p[:-1]])/np.array(ln)[:,None]; sc=E[:,pi[:,0]]+E[:,pi[:,1]]; return sc.max(1).mean(),''.join(al[i] for i in sc.argmax(1))
+for d in C['actual_duration_delta_candidates']:
+    for u in ((L,L+d),(L+d,L),(L-d,L),(L,L-d),(L-d//2,L+d-d//2),(L+d-d//2,L-d//2)):
+        ln=[u[i%2] for i in range(ns)]
+        for s in range(C['start_interval'][0],C['start_interval'][1]+1,3):
+            r=read(s,ln)
+            if r: best.append((r[0],s,d,u,r[1]))
+best.sort(reverse=True)
+for q in best[:5]: print(q)
+def ok(t):
+    v=0
+    for c in t[70:]: v=v*32+al.index(c)
+    return t[:6]==C['sync'] and v==zlib.crc32(t[6:70].encode())
+A2=next((q[4] for q in best if ok(q[4])),None); print(A2)
+A2=A2[6:70]+'|'+','.join(f'{F[mp[c][0]]}/{F[mp[c][1]]}' for c in al)
+finish(18,[A1,A2])
+```

@@ -1,0 +1,4 @@
+{
+ "record": "Scarred Inscription",
+ "specification": "Each damaged inscription had fixed original length and nine anonymous copies. Each copy underwent one substitution and exactly one insertion or deletion. Every original character lies in the alphabet. CRC32 is for the original. Reconstruct originals, concatenate in index order, and require every copy within edit distance two.\n\nCanonical answer: all original inscriptions concatenated, no separators."
+}

@@ -1,0 +1,439 @@
+# PALIMPSEST writeup
+
+- CTF: BypassCTF
+- Category: crypto, 150 points
+- Author: devjr
+- Flag: `BYPASS_CTF{the_quill_remembers_which_way_it_last_turned}`
+
+## Quick start
+
+You need Python 3.8 or newer and the challenge file `palimpsest.zip`. There is nothing to install.
+
+1. Copy the code from the "solve.py" section at the bottom into a file called `solve.py`.
+2. Put it in the same folder as `palimpsest.zip`.
+3. Run it:
+
+```bash
+python3 solve.py palimpsest.zip
+```
+
+You should see this:
+
+```
+14 short records match
+7 samples match
+final plaintext: WBRBCZARZGIIEJVULRSXDDFPSNKEJYGXLKRGODGNBVJFIZPH
+final windows:   10,14,17,14,6,25,9,15,4,17
+flag: BYPASS_CTF{the_quill_remembers_which_way_it_last_turned}
+```
+
+The rest of this file explains where the rules in that script come from.
+
+## What we are given
+
+The challenge is a cipher machine with 10 wheels, a bit like Enigma. Each wheel shows a number from 0 to 25, called its window. The zip gives us the wiring of every wheel and the exact formula for encrypting one letter. The wheels are also linked in a tree:
+
+```
+            0
+          /   \
+         1     2
+        / \   / \
+       3   4 5   6
+      / \   \
+     7   8   9
+```
+
+Each wheel also has an "engage set", which is a list of special window positions.
+
+The page that says how the wheels move between keypresses is missing. That is the whole puzzle. To work it out we have:
+
+- `short_records.json`, 14 tiny messages that show all the windows after every keypress.
+- `samples.json`, 7 longer messages that show the windows only at the end of each word.
+- `final.json`, the message we have to decrypt.
+- `flag.enc`, the flag, locked with a key made from the final plaintext and the final windows.
+
+The final message is random letters, so an almost correct answer looks the same as a wrong one. The rules have to be exact.
+
+## Step 1: confirm when the wheels move
+
+Take a short record and encrypt its first letter with the start windows. The result matches the ciphertext. So the machine encrypts the letter first and moves the wheels after that.
+
+## Step 2: see how movement spreads
+
+Compare the windows before and after each press in the short records. Wheels only ever move by +1 or -1, and the wheels that move are always connected in the tree. It looks like a pulse that starts at one wheel and walks along the links.
+
+Record R9 shows it best. These wheels move, in this order:
+
+| Wheel | Window | On an engage position? | Pulse goes to |
+|---|---|---|---|
+| 5 | 13 to 14 | yes | parent, wheel 2 |
+| 2 | 11 to 12 | yes | parent, wheel 0 |
+| 0 | 13 to 14 | no | child, wheel 1 |
+| 1 | 19 to 20 | no | child, wheel 3 |
+| 3 | 23 to 24 | no | child, wheel 7 |
+| 7 | 16 to 17 | no | no children, so it stops |
+
+So a wheel that lands on an engage position sends the pulse up to its parent. Any other wheel sends it down to a child. The press ends when there is nowhere to go, or when the next wheel has already moved during this press.
+
+## Step 3: find the hidden direction
+
+On the first press of every record, all moves are +1. Moves of -1 only show up later. That means each wheel remembers a direction which starts at +1 and can flip.
+
+The direction also picks the child. A wheel going + sends the pulse to its left child. A wheel going - sends it to its right child. Wheel 4 has one child, so it always uses wheel 9.
+
+Next question: when does a wheel flip? I listed every move where the pulse arrived from a neighbour and compared the two windows. The pattern was exact:
+
+> After a wheel moves, if the wheel that sent the pulse now shows a higher number, this wheel flips its direction. The new direction counts from then on, including for choosing the child.
+
+The start wheel has no sender, so it never flips.
+
+The script `discover.py` tests this against the obvious alternatives. Only the correct rule can explain all 21 messages:
+
+```
+never flip                  explains 12
+always flip                 explains 12
+source window < my window   explains 11
+source window > my window   explains 21
+```
+
+## Step 4: decode the long samples
+
+At this point one thing is unknown, which is the wheel where each press starts. There are only 10 choices, so a program can try all of them on every press. It throws away any path that gives the wrong ciphertext letter or misses the known windows at the end of the word.
+
+Very few paths survive. For 329 presses exactly one start wheel is possible, and that gives us clean data to study.
+
+## Step 5: find the start wheel rule
+
+This was the hard part, and I lost most of my time here. The README says the movement is "fully determined by the state of the machine". I took that to mean the windows alone, and tested a long list of formulas using only windows. They all failed.
+
+The hint that helped was in the short records. Of the 10 records with a single keypress, 7 use the letter P or Q. Random letters would almost never do that, so I started including the typed letter in the tests.
+
+Then I counted this value for each wheel k over all the presses:
+
+```
+(start wheel - letter - window[k]) mod 10
+```
+
+With letters as A=0 to Z=25, a useless formula gives about 33 for every value from 0 to 9. Instead, 0 was the most common value for every single wheel:
+
+```
+offset     0    1    2    3    4    5    6    7    8    9
+wheel 0   66   30   38   33   39   31   20   24   30   18
+wheel 5   74   30   27   26   20   33   27   25   29   38
+wheel 7   87   26   23   36   32   31   26   26   18   24
+```
+
+So the formula is right, but the wheel it reads changes from press to press. In all 329 presses at least one wheel gives 0. By luck alone, about a third of the presses would have none.
+
+Which wheel is it? On the first press of a message it is always wheel 7. After that it is the last wheel that moved on the previous press. This is correct in 323 out of 323 presses that can be checked.
+
+## The full mechanism
+
+The machine remembers two hidden things: a direction for each wheel, all starting at +1, and the last wheel that moved, starting at wheel 7.
+
+For each keypress:
+
+1. Encrypt the letter with the current windows.
+2. Pick the start wheel: `(plaintext letter + window[last wheel moved]) mod 10`.
+3. Move the current wheel one step in its direction.
+4. If the pulse came from another wheel and that wheel's window is now higher than this one's, flip this wheel's direction.
+5. If the wheel landed on an engage position, the next wheel is its parent. If not, the next wheel is its left child when the direction is +, or its right child when it is -.
+6. If there is no next wheel, or it already moved during this press, stop and remember the current wheel as the last wheel moved. Otherwise go back to step 3 with the next wheel.
+
+## Try it by hand
+
+Record R12 is a good check. It types `LUC`, and the windows start at `11,12,1,4,24,11,18,2,7,7`.
+
+**Press 1, letter L = 11.** The last wheel is 7 and its window is 2. 11 + 2 = 13, so the start is wheel 3. Wheel 3 goes from 4 to 5, which is not an engage position, so the pulse goes to its left child, wheel 7. Wheel 7 goes from 2 to 3. The sender shows 5, which is higher than 3, so wheel 7 flips to -1. It has no children, so the press ends there.
+
+**Press 2, letter U = 20.** The last wheel is 7 and its window is 3. 20 + 3 = 23, so the start is wheel 3 again. It goes from 5 to 6. Wheel 7 now moves backwards, from 3 to 2. The sender shows 6, which is higher than 2, so wheel 7 flips back to +1.
+
+**Press 3, letter C = 2.** The last wheel is 7 and its window is 2. 2 + 2 = 4, so the start is wheel 4. It goes from 24 to 25, which is not an engage position, so the pulse goes to wheel 9. Wheel 9 goes from 7 to 8.
+
+The final windows are `11,12,1,6,25,11,18,2,7,8`, exactly as in the record.
+
+## Getting the flag
+
+Decrypting works the same way. Decrypt a letter with the current windows, then use the plaintext letter you just got to move the wheels.
+
+The key is the SHA-256 hash of this text:
+
+```
+PALIMPSEST-v1|WBRBCZARZGIIEJVULRSXDDFPSNKEJYGXLKRGODGNBVJFIZPH|10,14,17,14,6,25,9,15,4,17
+```
+
+That key opens `flag.enc`. AES-GCM includes a tag that fails if anything is wrong, so a successful decrypt proves the answer is right.
+
+## Mistakes to avoid
+
+- Move the wheels after encrypting, not before.
+- Use the plaintext letter for the start wheel, even when you are decrypting.
+- Compare the two windows after both wheels have moved, and flip only if the sender is strictly higher. Equal windows do not flip.
+- Choose the child with the direction after the flip.
+- Reset the directions to +1 and the last wheel to 7 at the start of each message.
+
+## solve.py
+
+This checks the rules against every known message, decrypts the target and prints the flag. Python has no built-in AES, so the script includes a small version of it.
+
+```python
+#!/usr/bin/env python3
+"""PALIMPSEST solver. Usage: python3 solve.py palimpsest.zip
+Standard library only, nothing to install."""
+import base64, hashlib, json, sys, zipfile
+
+z = zipfile.ZipFile(sys.argv[1])
+def load(name):
+    full = next(n for n in z.namelist() if n.split("/")[-1] == name)
+    return json.loads(z.read(full))
+
+M = load("machine.json")
+WIRING, INVERSE, PATH = M["wiring"], M["wiring_inverse"], M["letter_path"]
+PARENT = M["linkage"]["parent"]
+CHILDREN = [M["linkage"]["children"][str(i)] for i in range(10)]
+ENGAGE = [set(e) for e in M["engage"]]
+
+# ---------- the documented part: one letter through the wheels ----------
+def encrypt_letter(x, win):
+    for w in PATH:
+        x = (WIRING[w][(x + win[w]) % 26] - win[w]) % 26
+    return x
+
+def decrypt_letter(x, win):
+    for w in reversed(PATH):
+        x = (INVERSE[w][(x + win[w]) % 26] - win[w]) % 26
+    return x
+
+# ---------- the missing page: how the wheels step ----------
+def step(win, direction, last, letter):
+    """Changes win and direction in place. Returns the last wheel moved."""
+    wheel = (letter + win[last]) % 10          # which wheel starts
+    came_from, moved = None, set()
+    while True:
+        win[wheel] = (win[wheel] + direction[wheel]) % 26
+        moved.add(wheel)
+        if came_from is not None and win[came_from] > win[wheel]:
+            direction[wheel] *= -1             # flip, used from now on
+        if win[wheel] in ENGAGE[wheel]:
+            nxt = PARENT[wheel]                # engaged: go up
+        elif CHILDREN[wheel]:                  # free: go down
+            kids = CHILDREN[wheel]
+            nxt = kids[0] if direction[wheel] == 1 else kids[-1]
+        else:
+            nxt = -1                           # leaf: nowhere to go
+        if nxt == -1 or nxt in moved:
+            return wheel
+        came_from, wheel = wheel, nxt
+
+def run(start, text, decrypt=False):
+    win, direction, last = list(start), [1] * 10, 7
+    out, history = "", []
+    for ch in text:
+        x = ord(ch) - 65
+        y = decrypt_letter(x, win) if decrypt else encrypt_letter(x, win)
+        out += chr(65 + y)
+        last = step(win, direction, last, y if decrypt else x)  # plaintext letter
+        history.append(list(win))
+    return out, history
+
+# ---------- AES-256-GCM in plain Python, so no pip install is needed ----------
+def xtime(a):
+    return ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+
+def make_sbox():
+    box, p, q = [0x63] * 256, 1, 1
+    while True:
+        p ^= xtime(p)                          # multiply p by 3
+        q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 0xFF
+        if q & 0x80: q ^= 0x09                 # divide q by 3
+        r = lambda n: ((q << n) | (q >> (8 - n))) & 0xFF
+        box[p] = q ^ r(1) ^ r(2) ^ r(3) ^ r(4) ^ 0x63
+        if p == 1: return box
+SBOX = make_sbox()
+
+def aes256_block(key, block):
+    words, rcon = [list(key[i:i + 4]) for i in range(0, 32, 4)], 1
+    for i in range(8, 60):
+        t = list(words[-1])
+        if i % 8 == 0:
+            t = [SBOX[b] for b in t[1:] + t[:1]]; t[0] ^= rcon; rcon = xtime(rcon)
+        elif i % 8 == 4:
+            t = [SBOX[b] for b in t]
+        words.append([a ^ b for a, b in zip(words[i - 8], t)])
+    rk = [sum(words[i:i + 4], []) for i in range(0, 60, 4)]
+    s = [a ^ b for a, b in zip(block, rk[0])]
+    for rnd in range(1, 15):
+        s = [SBOX[s[(i + 4 * (i % 4)) % 16]] for i in range(16)]
+        if rnd < 14:
+            mixed = []
+            for c in range(0, 16, 4):
+                col = s[c:c + 4]; t = col[0] ^ col[1] ^ col[2] ^ col[3]
+                mixed += [col[i] ^ t ^ xtime(col[i] ^ col[(i + 1) % 4]) for i in range(4)]
+            s = mixed
+        s = [a ^ b for a, b in zip(s, rk[rnd])]
+    return bytes(s)
+
+def gcm_decrypt(key, nonce, ct, tag):
+    def gmul(x, y):
+        r = 0
+        for i in range(127, -1, -1):
+            if (x >> i) & 1: r ^= y
+            y = (y >> 1) ^ (0xE1 << 120) if y & 1 else y >> 1
+        return r
+    h, g = int.from_bytes(aes256_block(key, bytes(16)), "big"), 0
+    padded = ct + bytes(-len(ct) % 16) + bytes(8) + (8 * len(ct)).to_bytes(8, "big")
+    for i in range(0, len(padded), 16):
+        g = gmul(g ^ int.from_bytes(padded[i:i + 16], "big"), h)
+    pad = lambda n: aes256_block(key, nonce + n.to_bytes(4, "big"))
+    if bytes(a ^ b for a, b in zip(g.to_bytes(16, "big"), pad(1))) != tag:
+        raise SystemExit("GCM tag mismatch: the mechanism or the key is wrong")
+    return b"".join(bytes(a ^ b for a, b in zip(ct[i:i + 16], pad(2 + i // 16)))
+                    for i in range(0, len(ct), 16))
+
+# ---------- check the mechanism on every known message ----------
+records = load("short_records.json")
+records = records["records"] if isinstance(records, dict) else records
+for r in records:
+    ct, hist = run(r["start_windows"], r["plaintext"])
+    assert ct == r["ciphertext"] and hist == r["windows_after_each_press"], r["id"]
+print(len(records), "short records match")
+
+messages = load("samples.json")["messages"]
+for r in messages:
+    ct, hist = run(r["start_windows"], r["plaintext"])
+    ends, n = [], 0
+    for length in r["word_lengths"]:
+        n += length
+        ends.append(hist[n - 1])
+    assert ct == r["ciphertext"] and ends == r["word_end_windows"], r["id"]
+print(len(messages), "samples match")
+
+# ---------- decrypt the target and open the flag ----------
+final = load("final.json")
+plain, hist = run(final["start_windows"], final["ciphertext"], decrypt=True)
+windows = ",".join(map(str, hist[-1]))
+print("final plaintext:", plain)
+print("final windows:  ", windows)
+
+key = hashlib.sha256(f"PALIMPSEST-v1|{plain}|{windows}".encode()).digest()
+enc = load("flag.enc")
+nonce, body, tag = (base64.b64decode(enc[k]) for k in ("nonce_b64", "ciphertext_b64", "tag_b64"))
+print("flag:", gcm_decrypt(key, nonce, body, tag).decode())
+```
+
+## discover.py
+
+This one is optional. It prints the evidence used in steps 3, 4 and 5. It already contains the up and down movement rules from step 2.
+
+```bash
+python3 discover.py palimpsest.zip
+```
+
+```python
+#!/usr/bin/env python3
+"""Shows the evidence for the flip rule and the start rule.
+Usage: python3 discover.py palimpsest.zip"""
+import json, sys, zipfile
+from collections import Counter
+
+z = zipfile.ZipFile(sys.argv[1])
+def load(name):
+    full = next(n for n in z.namelist() if n.split("/")[-1] == name)
+    return json.loads(z.read(full))
+
+M = load("machine.json")
+WIRING, PATH, PARENT = M["wiring"], M["letter_path"], M["linkage"]["parent"]
+CHILDREN = [M["linkage"]["children"][str(i)] for i in range(10)]
+ENGAGE = [set(e) for e in M["engage"]]
+
+def encrypt_letter(x, win):
+    for w in PATH:
+        x = (WIRING[w][(x + win[w]) % 26] - win[w]) % 26
+    return x
+
+def cascade(win, direction, wheel, flips):
+    """Run one press from a GUESSED start wheel. Returns new state + last wheel."""
+    win, direction, prev, moved = list(win), list(direction), None, set()
+    while True:
+        win[wheel] = (win[wheel] + direction[wheel]) % 26
+        moved.add(wheel)
+        if prev is not None and flips(win[prev], win[wheel]):
+            direction[wheel] *= -1
+        kids = CHILDREN[wheel]
+        if win[wheel] in ENGAGE[wheel]: nxt = PARENT[wheel]
+        elif kids: nxt = kids[0] if direction[wheel] == 1 else kids[-1]
+        else: nxt = -1
+        if nxt == -1 or nxt in moved:
+            return (tuple(win), tuple(direction)), wheel
+        prev, wheel = wheel, nxt
+
+def decode(start, plain, cipher, known, flips):
+    """Try all 10 start wheels on every press and keep the states that agree with
+    the ciphertext and the known windows. Returns None if nothing survives."""
+    layers = [{(tuple(start), (1,) * 10): []}]
+    for t in range(len(plain)):
+        goal_t = min(k for k in known if k > t)
+        goal, left, new = known[goal_t], goal_t - t - 1, {}
+        for state in layers[-1]:
+            if encrypt_letter(ord(plain[t]) - 65, state[0]) != ord(cipher[t]) - 65:
+                continue
+            for s in range(10):
+                after, last = cascade(*state, s, flips)
+                # a wheel moves at most 1 per press, so it must still reach the goal
+                if all(min((a - b) % 26, (b - a) % 26) <= left for a, b in zip(after[0], goal)):
+                    new.setdefault(after, []).append((state, s, last))
+        if not new: return None
+        layers.append(new)
+    # walk backwards and keep the presses that have exactly one explanation
+    alive, sure = set(layers[-1]), {}
+    for t in range(len(plain), 0, -1):
+        options = [o for st in alive for o in layers[t][st]]
+        if len(options) == 1:
+            (win, _), s, last = options[0]
+            sure[t - 1] = (win, ord(plain[t - 1]) - 65, s, last)
+        alive = {o[0] for o in options}
+    return sure
+
+jobs = []
+records = load("short_records.json")
+records = records["records"] if isinstance(records, dict) else records
+for r in records:
+    known = {i + 1: w for i, w in enumerate(r["windows_after_each_press"])}
+    jobs.append((r["start_windows"], r["plaintext"], r["ciphertext"], known))
+for r in load("samples.json")["messages"]:
+    known, n = {}, 0
+    for length, w in zip(r["word_lengths"], r["word_end_windows"]):
+        n += length
+        known[n] = w
+    jobs.append((r["start_windows"], r["plaintext"], r["ciphertext"], known))
+
+print("1) Which flip rule can explain all", len(jobs), "messages?")
+rules = {"never flip": lambda src, me: False,
+         "always flip": lambda src, me: True,
+         "source window < my window": lambda src, me: src < me,
+         "source window > my window": lambda src, me: src > me}
+for name, rule in rules.items():
+    decoded = [decode(*j, rule) for j in jobs]
+    print(f"   {name:27s} explains {sum(d is not None for d in decoded)}")
+presses = [p for d in decoded for p in d.values()]     # from the last rule
+
+print("\n2)", len(presses), "presses have one certain start wheel.")
+print("   Count of (start - letter - window[k]) mod 10, for each wheel k:")
+print("   offset ", *(f"{o:4d}" for o in range(10)))
+for k in range(10):
+    c = Counter((s - x - w[k]) % 10 for w, x, s, _ in presses)
+    print(f"   wheel {k}", *(f"{c[o]:4d}" for o in range(10)))
+
+hit = sum(any((s - x - v) % 10 == 0 for v in w) for w, x, s, _ in presses)
+print(f"\n3) Some wheel k gives offset 0 in {hit} of {len(presses)} presses.")
+
+good = total = 0
+for d in decoded:
+    for t, (w, x, s, _) in d.items():
+        if t == 0: k = 7
+        elif t - 1 in d: k = d[t - 1][3]               # last wheel of previous press
+        else: continue
+        total += 1
+        good += (x + w[k]) % 10 == s
+print(f"4) k = last wheel moved (7 at the start) is right in {good} of {total}.")
+```

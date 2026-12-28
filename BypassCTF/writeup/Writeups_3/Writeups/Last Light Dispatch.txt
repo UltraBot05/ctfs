@@ -1,0 +1,43 @@
+LAST LIGHT DISPATCH — BYPASS CTF
+===============================
+
+Flag
+----
+BYPASS_CTF{last_light_dispatch_bc8fe783552f2afacf5b184c5fdb749d}
+
+Input
+-----
+Last_Light_Dispatch.pcap
+SHA-256: e4885fa6486adee783b0f04558a2e29ce30a90f42c6a3810ade74b4d15dcaadf
+
+Recovery
+--------
+1. Reassemble IPv4 fragments by source, destination, protocol and IP ID.
+   Remove UDP headers and parse LDP3/LDA3 headers and their CRC32 trailers.
+   Discard invalid records and deduplicate parts by sequence and part index.
+2. Select the LDP3 combination whose compressed bytes match the LDC3
+   anchor SHA-256. Inflate it to recover the initial dispatch:
+   DISPATCH-D8CB3FBE116CBED3C87543FE3C9C0D44580C54298F89AC54
+3. For each batch 1 through 54, concatenate its LDA3 parts, XOR with
+   SHAKE256(b"LL" || sequence:u32be || previous:UTF-8), then inflate.
+   Parse LNP3 followed by length-prefixed UTF-8 JSON puzzle records.
+4. Solve each record according to its specification. Join answers in
+   printed order with LF and no trailing LF to unlock the next batch.
+   The solver uses the supplied workspace's Ashen and Clockwork puzzle
+   family implementations. Logbook duplicate matches are deduplicated.
+5. Batch 55 inflates to the flag above. The successful zlib checks across
+   all batches verify the chained answers. No online submission was made.
+
+Reproduction
+------------
+The accompanying Last_Light_Dispatch_Solver.zip contains the capture,
+scripts and required local solver modules. Extract it into one directory.
+With Python 3.12, install the dependencies used by the puzzle solvers:
+
+    python -m pip install scapy numpy scipy z3-solver networkx pillow sympy pycryptodome
+    python last_light_work/inspect_capture.py
+    python last_light_work/solve_last_light.py
+
+The last command writes last_light_work/answers.json as a checkpoint.
+To rerun from the beginning, use a fresh extracted directory without
+answers.json. The final line prints the flag.

@@ -1,0 +1,45 @@
+Challenge : Jackson Gatekeeper (100)
+Author    : jasuskixd
+Flag      : BYPASS_CTF{7h3_l47ch_k3p7_175_pr0m153}
+
+FILE LAYOUT
+  "JGATE4\0" | uint32 LE JSON length | JSON | 7200 bytes of VM programs
+  Instruction = uint8 opcode + uint16 LE argument.
+
+STAGE 1 - VM
+  Each of the 5 modules has its own opcode permutation. For every calibration
+  trace, try all 16 operations and keep those that turn "before" into "after".
+  Intersect the candidates per opcode; each maps to exactly one operation.
+  Run all 20 programs and collect [stack, registers, pc] in module/program order.
+  token = SHA256(compact JSON)
+  token = 36a03859e1ba77603d20912c10459768954a942d8751f89c2588959d49616e21
+
+STAGE 2 - SEALED NOTEBOOK
+  key = SHA256(previous_answer || salt)
+  keystream = HMAC-SHA256(key, u16be(page) || u32be(counter))
+  plaintext = zlib_inflate(body XOR keystream), verified by SHA256
+  Page 1 opens with the token. Each answer opens the next page.
+
+STAGE 3 - THE 20 PUZZLES
+   1 Byte VM + export permutation ..... brute-force 7! opcode maps, rewind
+   2 Mealy machine .................... z3, then decode the recording
+   3 Packed VM ........................ fixture majority for masks, then as #1
+   4 Detector grid, 7 bad readings .... MILP
+   5 Hidden graph + bus permutation ... MILP per vertex
+   6 Quadratic 8-bit S-box ............ random-subset Gaussian elimination
+   7 Postfix calculator ............... brute-force 6! operator maps
+   8 Channel assignment ............... branch and bound
+   9 State machine .................... invert the transition table
+  10 Linear update mod 65537 .......... solve a, b and rewind
+  11 Square-add cells ................. reverse the operations
+  12 Bit permutation + XOR ............ best match per output bit
+  13 Affine letters mod 65537 ......... fit each letter and rewind
+  14 16-bit VM ........................ brute-force 7! opcode maps, rewind
+  15 Modulus-conditional VM ........... brute-force the modulus map, rewind
+  16 Fixed-point mechanics ............ search divisor/final velocity (k = -1)
+  17 Two sensors with outliers ........ RANSAC on sensor A, check against B
+  18 Second-order cellular automaton .. brute-force rule and rotation, rewind
+  19 Weighted parse tree .............. CYK with lexicographic tie-break
+  20 Packed VM ........................ masks and opcodes, then rewind
+
+  Page 21 is the flag.

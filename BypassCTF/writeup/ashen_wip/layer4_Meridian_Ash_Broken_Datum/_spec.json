@@ -1,0 +1,4 @@
+{
+ "record": "Meridian Ash: Broken Datum",
+ "specification": "Three survey crews use different local coordinate datums. Each local-to-global transformation is a signed axis permutation, a positive integer scale from the control-point card, and an integer translation. Ten control-point correspondences per frame are genuine. The remaining correspondences may be internally misleading. The range surveys refer to squared Euclidean distances in the global datum. Exactly nineteen readings describe the same genuine beacon at integer coordinates within [-2048,2048]^2; another substantial cluster describes a false beacon. Establish the true datums and recover the genuine beacon.\n\nCanonical answer: `x,y|` followed by all corrupted control-point IDs sorted and comma-separated, then `|` followed by all corrupted range IDs sorted and comma-separated."
+}

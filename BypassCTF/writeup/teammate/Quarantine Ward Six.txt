@@ -1,0 +1,593 @@
+FLAG : BYPASS_CTF{7h3_d00r5_cl053d_47_d4wn}
+
+"""Quarantine Ward Six | Offline reproduction
+
+Place this file next to Quarantine_Ward_Six.sqlite and run in PowerShell
+    python "Quarantine Ward Six.txt"
+
+Use Python 3.10 or later. There are no external dependencies. You can also
+supply the database path as an argument. SQLite opens it read-only.
+
+1. The note table describes how to follow the register. Check CRC32 on the
+   original patch bytes, including any whitespace, before parsing JSON.
+   Of 589 revisions, 403 pass this test. Some belong to unused branches.
+2. For each of 31 patients, start with commits.terminal and follow after to
+   before until the zero hash. Replay the resulting chain in reverse order.
+   Check the compact JSON cell digest after each of the 217 patches used.
+3. Hash the compact JSON of the sorted [patient ID, final cells] pairs.
+   The register token should start with 7e4d6f02 and end with 91d1fbf.
+4. Read sealed_notes and apply its HMAC stream and zlib format. Page 1 uses
+   the register token. Each later page uses the preceding exact answer.
+   Every inflated page must pass the SHA-256 check, including the flag.
+5. The routes below correspond to pages 1 through 21. They cover payments,
+   journal reconstruction, compression, scheduling, clock calibration and
+   data recovery. All synthetic file operations run in memory. The final
+   replica puzzle selects bytes that satisfy each frame CRC. Its answer
+   opens page 22, which contains the literal flag.
+"""
+from collections import Counter, defaultdict, deque
+from itertools import combinations, permutations, product
+import base64, hashlib, hmac, json, sqlite3, struct, sys, zlib
+from pathlib import Path
+
+def digest(obj):
+    raw = json.dumps(obj, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    return hashlib.sha256(raw).hexdigest()
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def read_register(path):
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
+    records = {}
+    for pid, pre, post, patch, crc in db.execute('SELECT id, before, after, patch, crc FROM patient'):
+        # Whitespace matters. Validate the stored bytes before parsing the JSON.
+        if zlib.crc32(patch.encode('utf-8')) == crc:
+            check((pid, post) not in records, 'Ambiguous revision')
+            records[pid, post] = (pre, json.loads(patch))
+    finals = []
+    used = 0
+    for pid, end in db.execute('SELECT id, terminal FROM commits ORDER BY id'):
+        chain = []
+        while end != '0' * 64:
+            pre, op = records[pid, end]
+            chain.append((op, end))
+            end = pre
+            check(len(chain) <= len(records), 'Revision cycle')
+        cells = None
+        for op, expected in reversed(chain):
+            if op[0] == 'base':
+                cells = op[1].copy()
+            else:
+                check(op[0] == 'add', 'Unknown patch')
+                cells[op[1]] += op[2]
+            check(digest(cells) == expected, 'State mismatch for ' + pid)
+            used += 1
+        finals.append([pid, cells])
+    book = json.loads(db.execute('SELECT body FROM sealed_notes').fetchone()[0])
+    db.close()
+    print(len(finals), 'patients,', len(records), 'valid CRCs,', used, 'committed patches')
+    return digest(finals), book
+
+def read_page(book, n, answer):
+    page = book['pages'][n-1]
+    check(page['number'] == n, 'Unexpected page order')
+    key = hashlib.sha256(answer.encode('utf-8') + bytes.fromhex(book['salt'])).digest()
+    body = base64.b64decode(page['body'])
+    raw = bytearray()
+    for offset in range(0, len(body), 32):
+        block = struct.pack('>HI', n, offset // 32)
+        pad = hmac.digest(key, block, 'sha256')
+        raw.extend(a ^ b for a, b in zip(body[offset:offset+32], pad))
+    plain = zlib.decompress(raw)
+    check(hashlib.sha256(plain).hexdigest() == page['sha256'], 'Bad page checksum')
+    return plain.decode('utf-8')
+
+routes = {}
+def unique(rows):
+    return {r['id']: r for r in rows}.values()
+
+def payments(balances, clearing, merchant):
+    bal = balances['opening'].copy()
+    votes = defaultdict(Counter)
+    for row in clearing['clock_calibration']:
+        votes[row['terminal']][row['raw'] - row['trusted']] += 1
+    offsets = {k: v.most_common(1)[0][0] for k, v in votes.items()}
+    def convert(p, amount):
+        n, d = clearing['rates'][p['rate']]
+        return (2*n*amount + d) // (2*d)
+    def group(r, amount):
+        return r['terminal'], r['auth'], r['rate'], amount
+    credits = defaultdict(deque)
+    for c in sorted(unique(clearing['credits']), key=lambda c: c['raw_time']):
+        credits[group(c, c['settled_minor'])].append(c)
+    matched = {}
+    for p in sorted(unique(merchant['events']), key=lambda p: p['time']):
+        amount = convert(p, p['minor'])
+        c = credits[group(p, amount)].popleft()
+        check(c['raw_time'] - offsets[p['terminal']] - p['time'] in (0, 1), 'Clock mismatch')
+        bal[p['source']] -= p['minor']
+        bal[c['destination']] += amount
+        matched[p['id']] = (p, c['destination'])
+    for r in unique(merchant['refunds']):
+        p, dest = matched[r['payment']]
+        bal[p['source']] += r['minor']
+        bal[dest] -= convert(p, r['minor'])
+    return ','.join(f'{a}:{v-bal[a]}' for a, v in sorted(balances['reported_close'].items()) if v != bal[a])
+
+routes[1] = payments
+
+def journal(amber, meta, obsidian):
+    def index(name, medium):
+        offsets = Counter(r['raw']-r['trusted'] for r in meta['clock_calibration'] if r['medium']==name)
+        offset = offsets.most_common(1)[0][0]
+        times = defaultdict(set)
+        for r in medium['fragments']:
+            t = r['raw_time'] - offset
+            for k in range(t-2, t+3):
+                times[k].add(r['fragment'])
+        return times
+    first, last = index('amber', amber), index('obsidian', obsidian)
+    end = meta['terminal']
+    ids, payloads = [], []
+    for seq in reversed(range(meta['records'])):
+        valid = set()
+        for h in meta['headers']:
+            if h['sequence'] != seq or h['digest'] != end:
+                continue
+            t = h['time']
+            for a in first[t]:
+                for b in last[t]:
+                    text = f"{h['id']}|{seq}|{t}|{a+b}|{h['parent']}"
+                    if hashlib.sha256(text.encode()).hexdigest() == end:
+                        valid.add((h['id'], a+b, h['parent']))
+        check(len(valid)==1, 'Missing or ambiguous journal entry')
+        ident, payload, end = valid.pop()
+        ids.append(ident)
+        payloads.append(payload)
+    check(end==meta['genesis'], 'Wrong journal root')
+    return ','.join(ids[::-1]) + '|' + hashlib.sha256(''.join(payloads[::-1]).encode()).hexdigest()
+routes[2] = journal
+
+def weaves(card, calibration, *files):
+    initial = [Counter(r['observations']).most_common(1)[0][0]
+               for r in sorted(calibration['witnesses'], key=lambda r: r['index'])]
+    chunks = {}
+    for f in files:
+        data = base64.b64decode(f['base64'])
+        crc, size, parent = struct.unpack('>IHB', data[:7])
+        counts, positions = data[7::2], data[8::2]
+        if len(counts)!=len(positions) or sum(counts)!=size or 0 in counts or max(positions)>=len(initial):
+            continue
+        table, column = initial[:], []
+        for count, pos in zip(counts, positions):
+            for _ in range(count):
+                table.insert(0, table.pop(pos))
+                column.append(bytes([table[0]]))
+        # Invert cyclic BWT by reconstructing all sorted rotations.
+        rows = [b''] * size
+        for _ in range(size):
+            rows = sorted(a+b for a,b in zip(column, rows))
+        for row in rows:
+            if row[:2].isdigit() and row[2:3]==b'|' and zlib.crc32(row)==crc:
+                chunks[int(row[:2])] = (row[3:], crc, parent)
+    crc = 0
+    message = b''
+    for i in range(card['parts']):
+        chunk, current, parent = chunks[i]
+        check(parent == crc & 255, 'Wrong parent CRC')
+        message += chunk
+        crc = current
+    check(crc==card['terminal_crc32'], 'Wrong final CRC')
+    check(hashlib.sha256(message).hexdigest()==card['archive_sha256'], 'Archive mismatch')
+    return message.decode('ascii')
+routes[3] = weaves
+
+def inscription(lex, ins):
+    from itertools import product
+    lengths = range(lex['minimum_lexeme_length'], lex['maximum_lexeme_length']+1)
+    options = {}
+    for ex in lex['examples']:
+        g, s = ex['gloss'], ex['encoded']
+        splits = [(s[:i], s[i:i+j], s[i+j:]) for i,j in product(lengths, repeat=2) if len(s)-i-j in lengths]
+        for pos, letter in enumerate(g):
+            possible = {parts[pos] for parts in splits}
+            options.setdefault(letter, possible).intersection_update(possible)
+    check(all(len(values)==1 for values in options.values()), 'Ambiguous inscription')
+    codes = {k: next(iter(v)) for k,v in options.items()}
+    s, msg = ins['encoded'], ''
+    while s:
+        k, = [k for k,v in codes.items() if s.startswith(v)]
+        msg += k
+        s = s[len(codes[k]):]
+    check(len(msg)==ins['symbol_count'] and zlib.crc32(msg.encode())==ins['crc32'], 'Inscription mismatch')
+    return msg + '|' + ','.join(codes[k] for k in lex['symbols'])
+routes[4] = inscription
+
+def chronology(log):
+    from itertools import permutations
+    groups = sorted(log['groups'], key=lambda g: g['slot_sum'])
+    # The smallest remaining slot sum forces the next four consecutive positions.
+    choices = []
+    for i,g in enumerate(groups):
+        base = i*4
+        check(g['slot_sum']==4*base+6, 'Nonconsecutive group')
+        members = sorted(g['members'])
+        ranks = {a: j+1 for j,a in enumerate(members)}
+        choices.append([order for order in permutations(members)
+                        if sum((base+j)*ranks[a] for j,a in enumerate(order)) == g['weighted']])
+    def walk(i, seq):
+        positions = {a:j for j,a in enumerate(seq)}
+        if any(b in positions and (a not in positions or positions[a] >= positions[b])
+               for a,b in log['precedence']):
+            return
+        if i == len(groups):
+            answer = ','.join(seq)
+            if zlib.crc32(answer.encode())==log['order_crc32']:
+                return answer
+        else:
+            for order in choices[i]:
+                result = walk(i+1, seq+order)
+                if result:
+                    return result
+    return walk(0, ())
+routes[5] = chronology
+
+def copies(ins):
+    size, alphabet = ins['original_length'], ins['alphabet']
+    def delete(s):
+        for i in range(len(s)):
+            yield s[:i]+s[i+1:]
+    def aligns(s,t):
+        short, long = sorted([s,t], key=len)
+        return any(sum(a!=b for a,b in zip(short,u))<=1 for u in delete(long))
+    def recover(r):
+        sample = max(r['copies'], key=len)
+        if len(sample)>size:
+            templates = delete(sample)
+        else:
+            templates = (sample[:i]+c+sample[i:] for i in range(size) for c in alphabet)
+        for t in templates:
+            for j in range(size):
+                for c in alphabet:
+                    s = t[:j]+c+t[j+1:]
+                    if zlib.crc32(s.encode())==r['crc32'] and all(aligns(s,u) for u in r['copies']):
+                        return s
+        raise ValueError('Missing original inscription')
+    return ''.join(recover(r) for r in sorted(ins['records'], key=lambda r:r['index']))
+routes[6] = copies
+
+def schedule(data):
+    jobs = data['jobs']
+    machines = [0]*data['machines']
+    ready = [0]*len(jobs)
+    pos = [0]*len(jobs)
+    remaining = [sum(d for m,d in job) for job in jobs]
+    load = [sum(d for job in jobs for m,d in job if m==k) for k in range(len(machines))]
+    best, order = sum(remaining)+1, None
+    # Ascending DFS visits equal makespans in lexicographic order.
+    def visit(seq):
+        nonlocal best, order
+        if any(t+r>=best for t,r in zip(machines,load)) or any(t+r>=best for t,r in zip(ready,remaining)):
+            return
+        if not any(remaining):
+            best, order = max(ready), seq
+            return
+        for j, job in enumerate(jobs):
+            if pos[j]==len(job):
+                continue
+            m,d = job[pos[j]]
+            a,b = ready[j],machines[m]
+            ready[j] = machines[m] = max(a,b)+d
+            remaining[j] -= d
+            load[m] -= d
+            pos[j] += 1
+            visit(seq+(j,))
+            pos[j] -= 1
+            load[m] += d
+            remaining[j] += d
+            ready[j],machines[m] = a,b
+    visit(())
+    return str(best)+'|'+','.join(map(str,order))
+routes[7] = schedule
+
+def seating(data):
+    pos = {}
+    def valid(c):
+        if c['a'] not in pos or c['b'] not in pos:
+            return True
+        a,b,v = pos[c['a']],pos[c['b']],c['value']
+        delta = abs(a-b)
+        return {'parity':delta%2==v, 'distance':delta==v, 'gap':delta>=v, 'before':a<b}[c['kind']]
+    def place(free):
+        if not free:
+            return ','.join(sorted(pos, key=pos.get))
+        name = data['names'][len(pos)]
+        for slot in free:
+            pos[name] = slot
+            if all(valid(c) for c in data['constraints']):
+                result = place(free-{slot})
+                if result:
+                    return result
+            del pos[name]
+    return place(set(range(len(data['names']))))
+routes[8] = seating
+
+def press(data):
+    # Rescale the tag into the selected interval using exact integer ratios.
+    num, den = int(data['tag_hex'],16), 1 << data['denominator_power']
+    total = sum(data['weights'])
+    msg = ''
+    for _ in range(data['length']):
+        num *= total
+        for c, weight in zip(data['alphabet'], data['weights']):
+            if num < den*weight:
+                msg += c
+                den *= weight
+                break
+            num -= den*weight
+    check(zlib.crc32(msg.encode())==data['crc32'], 'Range decoder mismatch')
+    return msg
+routes[9] = press
+
+def survey(data):
+    from fractions import Fraction
+    from itertools import combinations, product
+    points = [(x,y,Fraction(u),Fraction(v)) for x,y,u,v in data['control']]
+    def fit(sample):
+        mat = []
+        for x,y,u,v in sample:
+            mat.append([x,y,1,0,0,0,-u*x,-u*y,101*u])
+            mat.append([0,0,0,x,y,1,-v*x,-v*y,101*v])
+        for i in range(8):
+            j = next((j for j in range(i,8) if mat[j][i]), None)
+            if j is None:
+                return
+            mat[i], mat[j] = mat[j], mat[i]
+            mat[i] = [Fraction(v)/mat[i][i] for v in mat[i]]
+            for k in range(8):
+                if k!=i:
+                    mat[k] = [a-mat[k][i]*b for a,b in zip(mat[k],mat[i])]
+        return [r[-1] for r in mat]
+    for sample in combinations(points,4):
+        model = fit(sample)
+        if model is None:
+            continue
+        a,b,c,d,e,f,g,h = model
+        def matches(x,y,u,v):
+            den = g*x+h*y+101
+            return den!=0 and a*x+b*y+c==den*u and d*x+e*y+f==den*v
+        if sum(not matches(*p) for p in points)>5:
+            continue
+        u,v = map(Fraction, data['photograph'])
+        (x,y), = [(x,y) for x,y in product(range(1,12),repeat=2) if matches(x,y,u,v)]
+        ans = f'{x},{y}'
+        check(hashlib.sha256(ans.encode()).hexdigest()==data['answer_sha256'], 'Survey mismatch')
+        return ans
+routes[10] = survey
+
+def quadratic_clocks(d):
+    from math import isqrt
+    def tick(channel,target):
+        values = [(x,y) for c,x,y in d['tie_points'] if c==channel]
+        votes = Counter()
+        for (x,u),(y,v),(z,w) in combinations(values,3):
+            if len({x,y,z})<3 or (u-v)%(x-y) or (v-w)%(y-z):
+                continue
+            ab,bc = (u-v)//(x-y),(v-w)//(y-z)
+            if (ab-bc)%(x-z):
+                continue
+            a = (ab-bc)//(x-z)
+            b = ab-a*(x+y)
+            if a>0:
+                votes[a,b,u-a*x*x-b*x] += 1
+        a,b,c = votes.most_common(1)[0][0]
+        root = isqrt(b*b-4*a*(c-target))
+        for v in (root,-root):
+            x = (v-b)//(2*a)
+            if 0<=x<100000 and a*x*x+b*x+c==target:
+                return x
+    return ','.join(str(tick(c,y)) for c,y in d['targets'])
+routes[11] = quadratic_clocks
+
+def stations(d):
+    import random
+    rng = random.Random(7)
+    edges = d['constraints'][:]
+    nodes = {x for a,b,v in edges for x in (a,b)}
+    for _ in range(2000):
+        rng.shuffle(edges)
+        pos = {min(nodes):0}
+        while len(pos)<len(nodes):
+            before = len(pos)
+            for a,b,v in edges:
+                if a in pos:
+                    pos.setdefault(b,pos[a]+v)
+                if b in pos:
+                    pos.setdefault(a,pos[b]-v)
+            check(len(pos)>before,'Disconnected station graph')
+        if sum(pos[b]-pos[a]!=v for a,b,v in edges)==6:
+            for direction in (1,-1):
+                answer = ','.join(sorted(nodes,key=lambda x:direction*pos[x]))
+                if hashlib.sha256(answer.encode()).hexdigest()==d['answer_sha256']:
+                    return answer
+routes[12] = stations
+
+def fragments(d):
+    cells = {}
+    for start,k,part in d['records']:
+        for i,v in enumerate(part[-k:]+part[:-k]):
+            j = (start+i)%101
+            check(cells.setdefault(j,v)==v,'Conflicting overlap')
+    return ','.join(str(cells[i]) for i in d['indices'])
+routes[13] = fragments
+
+def stripes(card,*files):
+    parts = defaultdict(dict)
+    for e in files:
+        b = base64.b64decode(e['base64'])
+        if zlib.crc32(b[:-4])==int.from_bytes(b[-4:],'big'):
+            stripe,lane = struct.unpack('>HB',b[:3])
+            parts[stripe][lane] = b[3:-4]
+    out = bytearray()
+    for i in range(card['stripes']):
+        lanes = parts[i]
+        n = card['data_lanes']
+        lost, = set(range(n+1))-lanes.keys()
+        x = 0
+        for block in lanes.values():
+            x ^= int.from_bytes(block,'big')
+        lanes[lost] = x.to_bytes(card['block_bytes'],'big')
+        out.extend(b''.join(lanes[j] for j in range(n)))
+    return extract(card,out)
+
+def extract(card,out):
+    raw = out[:card['size']]
+    check(hashlib.sha256(raw).hexdigest()==card['archive_sha256'],'Archive digest mismatch')
+    return raw[256:304].decode('ascii')
+routes[14] = stripes
+
+def directory(d):
+    files = {name:bytes.fromhex(v) for name,v in d['initial'].items()}
+    checkpoints = {}
+    for index,op,name,*args in sorted(d['journal']):
+        if op=='checkpoint':
+            checkpoints[name] = files.copy()
+        elif op=='rollback':
+            files = checkpoints[name].copy()
+        elif op=='rename':
+            files[args[0]] = files.pop(name)
+        elif op=='xor':
+            pos,mask = args
+            buf = bytearray(files[name])
+            for j,v in enumerate(bytes.fromhex(mask)):
+                buf[pos+j] ^= v
+            files[name] = bytes(buf)
+        else:
+            raise ValueError(op)
+    return files[d['target']].hex()
+routes[15] = directory
+
+def serial_lanes(card,*files):
+    pairs = [(bytes.fromhex(a),bytes.fromhex(b)) for a,b in card['calibration']]
+    lanes = [None]*card['width']
+    for j,e in enumerate(files):
+        (i,mask),count = Counter((i,v^b[j]) for a,b in pairs for i,v in enumerate(a)).most_common(1)[0]
+        lanes[i] = bytes(v^mask for v in base64.b64decode(e['base64']))
+    return extract(card,b''.join(bytes(row) for row in zip(*lanes)))
+routes[16] = serial_lanes
+
+def blocks(*evidence):
+    *files,card = evidence
+    parts = {}
+    for e in files:
+        raw = base64.b64decode(e['base64'])
+        seq,parent,size,crc = struct.unpack('>HIHI',raw[:12])
+        plain = bytearray()
+        prev = 0
+        for v in raw[12:]:
+            prev ^= v^((parent^seq*41)&255)
+            plain.append(prev)
+        if len(plain)==size and zlib.crc32(plain)==crc:
+            parts[seq,parent] = plain,crc
+    out = bytearray()
+    parent = 0
+    for seq in range(len(parts)):
+        part,parent = parts[seq,parent]
+        out.extend(part)
+    check(parent==card['terminal_crc'],'Terminal CRC mismatch')
+    return extract(card,out)
+routes[17] = blocks
+
+def feedback(capture,card):
+    samples = card['calibration']
+    for a in range(1,256,2):
+        bias,count = Counter((y-a*x)%256 for x,y in samples).most_common(1)[0]
+        if count==len(samples)-card['faults']:
+            inv = pow(a,-1,256)
+            last = card['initial_feedback']
+            out = bytearray()
+            for v in base64.b64decode(capture['base64']):
+                out.append(((v-bias)*inv%256)^last)
+                last = v
+            return extract(card,out)
+routes[18] = feedback
+
+def scan(d):
+    raw = base64.b64decode(d['image'])
+    chain = {}
+    for i in range(3,len(raw)-42):
+        if raw[i-3:i]!=bytes.fromhex('9d5352'):
+            continue
+        end = i+23+raw[i+22]
+        digest = raw[end:end+16]
+        if hashlib.sha256(raw[i:end]).digest()[:16]!=digest:
+            continue
+        if zlib.crc32(raw[i:end+16])==int.from_bytes(raw[end+16:end+20],'big'):
+            chain[digest] = raw[i+6:i+22],raw[i+23:end]
+    head = bytes.fromhex(d['terminal'])
+    parts = []
+    while head!=bytes(16):
+        head,part = chain[head]
+        parts.append(part)
+    return b''.join(reversed(parts)).decode()
+routes[19] = scan
+def modular_system(rows, p):
+    n = len(rows[0])-1
+    for i in range(n):
+        j = next(j for j in range(i,len(rows)) if rows[j][i]%p)
+        rows[i],rows[j] = rows[j],rows[i]
+        inv = pow(rows[i][i],-1,p)
+        rows[i] = [x*inv%p for x in rows[i]]
+        for k in range(len(rows)):
+            if i!=k and rows[k][i]:
+                rows[k] = [(x-rows[k][i]*y)%p for x,y in zip(rows[k],rows[i])]
+    return [row[-1] for row in rows[:n]]
+
+
+def coefficients(d):
+    x = dict(d['lane_calibration'])
+    stripes = defaultdict(list)
+    for i,j,y in d['packets']:
+        stripes[i].append([pow(x[j],k,d['p']) for k in range(6)]+[y])
+    return b''.join(bytes(modular_system(stripes[i],d['p'])) for i in sorted(stripes)).rstrip(b'\0').decode()
+routes[20] = coefficients
+
+def replicas(d):
+    groups = defaultdict(list)
+    for i,key,prev,data,crc in d['rows']:
+        groups[i,key,prev,crc].append(data)
+    result = bytearray()
+    for (i,key,prev,crc),copies in sorted(groups.items()):
+        choices = [list(dict.fromkeys(col)) for col in zip(*copies)]
+        for seq in product(*choices):
+            part = bytearray()
+            last = prev
+            for byte in seq:
+                last ^= byte^key
+                part.append(last)
+            if zlib.crc32(part)==crc:
+                result.extend(part)
+                break
+        else:
+            raise ValueError('No valid replica')
+    return result.decode()
+routes[21] = replicas
+
+def run(path):
+    answer,book = read_register(path)
+    for n in range(1,len(book['pages'])+1):
+        page = read_page(book,n,answer)
+        if n==len(book['pages']):
+            return page
+        d = json.loads(page)
+        fn = routes[n]
+        answer = fn(*(e.get('json',e) for e in d['evidence']))
+        print(f'Page {n:02d}  {fn.__name__}')
+
+if __name__ == '__main__':
+    path = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('Quarantine_Ward_Six.sqlite')
+    flag = run(path)
+    check(flag.startswith('BYPASS_CTF{') and flag.endswith('}'), 'Unexpected final record')
+    print(flag)

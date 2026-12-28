@@ -1,0 +1,385 @@
+# The Broken Compass — Writeup
+
+- **Event:** BYPASS CTF
+- **Category:** Cryptography
+- **Points:** 150
+- **Author:** 4N5H-007
+- **Flag:** `BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}`
+
+---
+
+## 1. What you're given
+
+The challenge is a single self-contained file, `The_Broken_Compass.html`. Open it in a
+browser and you get a little "workbench" with three tabs:
+
+1. **Journal & dials** — a story plus two compass dials.
+2. **Stencil workbench** — a 20×20 board where you drag/rotate 7 jigsaw pieces.
+3. **Transmission reader** — picks one of three 20×20 letter grids and reads letters
+   that are visible through the stencil you built.
+
+The brief sets the mood:
+
+> "Beyond the quarantine zone, a missing survivor left behind three intercepted
+> transmissions, a shattered stencil, and two compasses that disagree... Not every
+> direction leads to the truth."
+
+Translated out of story-speak, every noun is a cryptography clue:
+
+| Story word | Real meaning |
+|---|---|
+| shattered stencil, 7 pieces | a **grille** (a sheet with holes) cut into 7 jigsaw tiles |
+| three intercepted transmissions | three 20×20 grids of letters (the ciphertexts) |
+| two compasses that disagree | two possible **reading rotations**; one is a decoy |
+| scars / rust | damaged cells you must "repair" |
+| the whole sheet must breathe once | the defining rule of a **turning (Fleissner) grille** |
+
+So this is a classic **turning-grille cipher**. You lay a stencil over the letter grid,
+read the letters that show through the holes, rotate the stencil 90°, read again, and so
+on for all four rotations. Across the four turns every cell of the grid is read exactly
+once.
+
+Everything we need is in the HTML. There's a JSON blob near the bottom:
+
+```html
+<script id="puzzle-data" type="application/json">{"pieces":[...],"grids":[...]}</script>
+```
+
+- `pieces` — the 7 stencil fragments, each a rectangle of cells. Every cell has a state
+  `s`: `"O"` = **open hole** (a letter shows through), `"X"` = **solid metal** (hidden),
+  `"?"` = **scar** (damaged, unknown). Each cell also carries 4 edge labels `e = [n,e,s,w]`
+  used to fit the jigsaw together.
+- `grids` — the three ciphertext grids (`EMBER`, `QUARRY`, `CACHE`). The middle-dot
+  character `·` means a space; `#` marks "stop, the rest is noise".
+
+We never need to run the page's JavaScript. We just read that JSON with Python and
+reimplement the logic ourselves.
+
+---
+
+## 2. Step 1 — Rebuild the stencil (solve the jigsaw)
+
+The 7 pieces have areas 48, 36, 36, 54, 104, 66, 56 = **400** = exactly a 20×20 board.
+Each piece is a full rectangle, so this is a perfect rectangle-packing puzzle with two
+extra rules taken straight from the journal:
+
+- **"A dark frame edge belongs against the frame."** Edges labelled `"F"` must point off
+  the board (they're the outer border).
+- **"Whole runs must agree where the cuts meet."** Where two pieces touch, the die marks
+  on the touching edges must be identical (the labels `P8, R4, V9, K7, T5, D3, M6, Q2` —
+  the "eight dies" the journal mentions).
+- **"The copper rivet sat at the upper-left corner."** One cell is flagged `mark:true`
+  (the rivet). It fixes the global orientation of the finished sheet.
+
+A small backtracking search places the pieces one at a time into the first empty cell,
+trying every piece in all 4 rotations and keeping only placements that satisfy the frame
+and seam rules. It finds a unique tiling almost instantly.
+
+```python
+import json, re
+D = json.loads(re.search(r'<script id="puzzle-data"[^>]*>(.*?)</script>',
+                         open(HTML, encoding="utf-8").read(), re.S).group(1))
+pieces, grids, SIZE = D["pieces"], D["grids"], 20
+dirs = [(-1,0),(0,1),(1,0),(0,-1)]            # n, e, s, w
+
+def rotate_piece(p):                          # 90° clockwise (same as the page)
+    h, w = p["h"], p["w"]
+    cells = [{**a, "r":a["c"], "c":h-1-a["r"],
+              "e":[a["e"][3],a["e"][0],a["e"][1],a["e"][2]]} for a in p["cells"]]
+    return {"id":p["id"], "h":w, "w":h, "cells":cells}
+
+def oris(p):
+    out, cur = [], p
+    for _ in range(4): out.append(cur); cur = rotate_piece(cur)
+    return out
+
+def as_grid(op):
+    g = {(a["r"],a["c"]):(a["s"],a["e"],a.get("mark",False)) for a in op["cells"]}
+    return op["h"], op["w"], g
+
+P   = {p["id"]:[as_grid(o) for o in oris(p)] for p in pieces}
+IDS = [p["id"] for p in pieces]
+
+def first_empty(b):
+    for r in range(SIZE):
+        for c in range(SIZE):
+            if (r,c) not in b: return (r,c)
+
+def place(board, pid, oi, R, C):
+    h, w, g = P[pid][oi]
+    if R+h > SIZE or C+w > SIZE: return None
+    put = {}
+    for (lr,lc),(s,e,mk) in g.items():
+        if (R+lr, C+lc) in board: return None
+        put[(R+lr, C+lc)] = (pid, s, e, mk)
+    for (br,bc),(_,s,e,mk) in put.items():
+        for d,(dr,dc) in enumerate(dirs):
+            nr, nc, edge = br+dr, bc+dc, e[d]
+            if not (0 <= nr < SIZE and 0 <= nc < SIZE):
+                if edge != 'F': return None            # frame edge must face border
+            else:
+                nb = put.get((nr,nc)) or board.get((nr,nc))
+                if nb is None or nb[0] == pid: continue
+                opp = nb[2][(d+2)%4]
+                if edge == 'F' or opp == 'F' or edge is None or edge != opp:
+                    return None                        # seams must match
+    return put
+
+def solve(board, used):
+    if len(used) == 7: return board
+    R, C = first_empty(board)
+    for pid in IDS:
+        if pid in used: continue
+        for oi in range(4):
+            put = place(board, pid, oi, R, C)
+            if put is None: continue
+            r = solve({**board, **put}, used | {pid})
+            if r is not None: return r
+
+sol  = solve({}, set())
+Graw = [[sol[(r,c)][1] for c in range(SIZE)] for r in range(SIZE)]
+rivet = next((r,c) for (r,c),v in sol.items() if v[3])
+```
+
+### A subtlety: the 180° twin
+
+An edge-matched tiling looks identical if you rotate the *entire* sheet 180° — all frame
+edges still face out and all seams still line up. My search happened to find the twin:
+the rivet came out at `(19,19)` (bottom-right) instead of the upper-left corner the
+journal demands. The fix is one line — rotate the finished stencil 180° so the rivet
+lands at `(0,0)`:
+
+```python
+assert rivet == (19,19)
+G = [[Graw[19-r][19-c] for c in range(SIZE)] for r in range(SIZE)]
+```
+
+This step matters: the grille is placed over a *fixed* letter grid, so an upside-down
+stencil reads the wrong cells. Always honour the rivet.
+
+---
+
+## 3. Step 2 — Repair the scars
+
+The journal, DAY 21:
+
+> "Four quarter-turns and the whole sheet must breathe exactly once. No place is allowed
+> to breathe twice. The rust ate twenty-five squares, but not twice in any family of four."
+
+That is the exact definition of a valid turning grille. Group the 400 cells into
+**families of 4** — the four positions that map onto each other as you rotate 90°:
+
+```
+(r,c) -> (c,19-r) -> (19-r,19-c) -> (19-c,r) -> back to (r,c)
+```
+
+In every family, **exactly one** of the four cells must be a hole `O`. That guarantees
+that over the four turns each grid cell is exposed once and only once.
+
+The 25 scars (`?`) are the unknowns. We resolve each family logically:
+- if the family already has one `O`, all scars in it must be metal `X`;
+- if it has no `O` yet, the single scar in it must be the hole `O`.
+
+```python
+def rot1(r,c): return (c, 19-r)
+seen, rep = set(), [row[:] for row in G]
+for r in range(SIZE):
+    for c in range(SIZE):
+        if (r,c) in seen: continue
+        fam, p = [], (r,c)
+        for _ in range(4): fam.append(p); seen.add(p); p = rot1(*p)
+        st = [G[a][b] for a,b in fam]
+        if st.count('O') == 1:
+            for i,s in enumerate(st):
+                if s == '?': rep[fam[i][0]][fam[i][1]] = 'X'
+        elif st.count('O') == 0:
+            i = [k for k,s in enumerate(st) if s == '?'][0]
+            rep[fam[i][0]][fam[i][1]] = 'O'
+
+holes = {(r,c) for r in range(SIZE) for c in range(SIZE) if rep[r][c] == 'O'}
+assert len(holes) == 100          # 100 holes x 4 turns = 400 cells
+```
+
+We end up with exactly **100 holes** — perfect.
+
+---
+
+## 4. Step 3 — How to read a transmission
+
+Reading one transmission ("burst") means: for each of four stencil rotations, find which
+grid cells are visible through the holes, walk them in some **scan order**, and collect
+the letters. Concatenate the four turns, turn `·` into spaces, and stop at the first `#`.
+
+Two helper functions reproduce the page exactly:
+
+```python
+def rot(r,c,k):                 # rotate a coordinate k quarter-turns
+    for _ in range(k): r,c = c, 19-r
+    return (r,c)
+
+def scan_path(m):               # the 8 scan orders offered by the reader
+    a = []
+    if m.startswith('spiral'):
+        for q in range(10):
+            b = 19-q
+            a += [(q,c) for c in range(q,b+1)]
+            a += [(r,b) for r in range(q+1,b+1)]
+            a += [(b,c) for c in range(b-1,q-1,-1)]
+            a += [(r,q) for r in range(b-1,q,-1)]
+        if m.endswith('se'): a = [(19-r,19-c) for r,c in a]
+        return a
+    col, snake, se = m.startswith('col'), 'snake' in m, m.endswith('se')
+    for i in range(20):
+        for j in range(20):
+            k = (19-j) if (snake and i%2) else j
+            r,c = (k,i) if col else (i,k)
+            if se: r,c = 19-r,19-c
+            a.append((r,c))
+    return a
+
+def read_burst(leaf, seq, scan):
+    grid, s = grids[leaf], ''
+    for k in seq:
+        vis = {rot(r,c,k) for (r,c) in holes}
+        s += ''.join(grid[r][c] for (r,c) in scan_path(scan) if (r,c) in vis)
+    return s.replace('\u00b7', ' ')
+```
+
+`seq` is the list of four rotations to use, in order. That list is what the "compass
+dials" decide.
+
+### The two dials (DAY 22)
+
+> "North is the resting stencil, east a quarter-turn clockwise, south a half-turn, west a
+> quarter-turn counterclockwise. Follow the curl on the chosen dial for the next three
+> lifts."
+
+Encode the rotations as `N=0, E=1 (90° CW), S=2 (180°), W=3 (270°)`.
+
+- **Dial I / WREN** — needle points EAST, curl **clockwise**: start at `1`, add one each
+  turn → `[1, 2, 3, 0]`.
+- **Dial II / MOTH** — needle points WEST, curl **counter-clockwise**: start at `3`,
+  subtract one each turn → `[3, 2, 1, 0]`.
+
+One dial is a forgery. We don't guess — the first burst contains a handshake
+`CHECK/EMBER-27/` and the journal says "the false dial will not give it."
+
+---
+
+## 5. Step 4 — Decode the chain
+
+The journal tells us the **first** burst (EMBER) is read with the snake-rows scan
+(`row-snake-nw`: left-to-right, then right-to-left, zig-zagging down — "like the tracks of
+a patrol"). Try both dials:
+
+```python
+print(read_burst(0, [1,2,3,0], 'row-snake-nw').split('#')[0])   # Dial I
+print(read_burst(0, [3,2,1,0], 'row-snake-nw').split('#')[0])   # Dial II
+```
+
+Dial I gives clean English; Dial II gives scrambled word-salad. **Dial I / WREN is the
+true dial.**
+
+> **EMBER:** `CHECK/EMBER-27/ TRUE DIAL CONFIRMED. KEEP ITS SENSE FOR THE SECOND LEAF.
+> START THE SECOND LEAF TWO QUARTERS CLOCKWISE FROM THIS LEAF'S FIRST LIFT. READ COLUMNS
+> FROM THE EAST WALL; CLIMB THE FIRST FROM SOUTH TO NORTH, THEN DESCEND THE NEXT.
+> ALTERNATE UNTIL THE WEST WALL. THE SECOND LEAF BEGINS ACK/QUARRY-41/.`
+
+Each burst hands you the settings for the next one ("Each burst tells you how to read the
+next"). Decode them in order:
+
+**Burst 1 — QUARRY.** First lift = "two quarters CW from EAST" = `1 + 2 = 3` (WEST); keep
+the clockwise curl → `[3, 0, 1, 2]`. Scan = "columns from the east wall, climb one,
+descend the next" = `col-snake-se`.
+
+```python
+print(read_burst(1, [3,0,1,2], 'col-snake-se').split('#')[0])
+```
+
+> **QUARRY:** `ACK/QUARRY-41/ THE THIRD LEAF STARTS ONE QUARTER COUNTERCLOCKWISE FROM THIS
+> LEAF'S FIRST LIFT. REVERSE THE TRUE DIAL'S SENSE. FOLLOW THE PERIMETER INWARD: NORTHWEST
+> CORNER EAST, DOWN THE EAST WALL, WEST, THEN NORTH. REPEAT ON EACH INNER RING. THE LAST
+> LEAF STARTS CACHE/9/. JOIN THE FOUR LABELLED WORD STRIPS IN NORTH EAST SOUTH WEST ORDER
+> WITH UNDERSCORES.`
+
+**Burst 2 — CACHE.** First lift = "one quarter CCW from WEST" = `3 - 1 = 2` (SOUTH);
+"reverse the true dial's sense" → counter-clockwise → `[2, 1, 0, 3]`. Scan = "perimeter
+inward, NW corner east, clockwise spiral" = `spiral-nw`.
+
+```python
+print(read_burst(2, [2,1,0,3], 'spiral-nw').split('#')[0])
+```
+
+> **CACHE:** `CACHE/9/ THE LAST SUPPLY RECORD. THE STRIPS SURVIVED: WEST=007;
+> EAST=TURNING_GRILLE; SOUTH=CIPHER; NORTH=IT_WAS. BEWARE FALSE SUPPLY IDS:
+> GATE=STILL_ALIVE; RADIO=NO_SIGNAL; TUNNEL=ECHO_19. WRAP THE JOINED STRIPS IN THE EVENT
+> FLAG FORMAT...`
+
+---
+
+## 6. Step 5 — Assemble the flag
+
+The CACHE record gives four **labelled word strips** plus three **decoys** explicitly
+flagged "BEWARE FALSE SUPPLY IDS" (GATE / RADIO / TUNNEL) — the challenge's "not every
+direction leads to the truth" trap. We ignore the decoys and keep only the four compass
+strips:
+
+| Direction | Strip |
+|---|---|
+| NORTH | `IT_WAS` |
+| EAST  | `TURNING_GRILLE` |
+| SOUTH | `CIPHER` |
+| WEST  | `007` |
+
+Join them **in NORTH, EAST, SOUTH, WEST order with underscores** and wrap in the event
+flag format:
+
+```python
+strips = dict(re.findall(r'(NORTH|EAST|SOUTH|WEST)=([A-Za-z0-9_]+)', cache_text))
+flag = "BYPASS_CTF{%s}" % "_".join(strips[d] for d in ["NORTH","EAST","SOUTH","WEST"])
+```
+
+`IT_WAS` + `TURNING_GRILLE` + `CIPHER` + `007`:
+
+```
+BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}
+```
+
+The plaintext is a wink at the solver — it literally spells out "it was a turning grille
+cipher" — and `007` keeps the spy/compass theme.
+
+---
+
+## 7. Reproduce it yourself
+
+Everything above is combined in `solve_full.py`. You only need Python 3 (no third-party
+libraries):
+
+```
+python -I solve_full.py "The_Broken_Compass.html"
+```
+
+Expected final line:
+
+```
+FLAG: BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}
+```
+
+### TL;DR
+1. Treat the 7 fragments as a rectangle jigsaw; place them by matching edge dies, with
+   `F` edges on the border, and honour the rivet (rotate the whole sheet so the rivet is
+   top-left).
+2. It's a turning grille: in each family of four rotation-related cells exactly one is a
+   hole — use that rule to repair the 25 scars (you get 100 holes).
+3. Each of the three letter grids is read through four stencil rotations along a scan
+   path; the dial gives the rotation order (Dial I / WREN is the real one — it yields the
+   `CHECK/EMBER-27/` handshake).
+4. Each burst tells you the dial start + scan path for the next burst.
+5. The last burst (CACHE) lists four compass-labelled words; ignore the three decoy IDs,
+   join N-E-S-W with underscores.
+
+## Flag
+
+```
+BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}
+```

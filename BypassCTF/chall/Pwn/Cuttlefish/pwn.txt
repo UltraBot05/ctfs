@@ -1,0 +1,7 @@
+100
+Author: devjr
+A small virtual machine runs whatever program you feed it. There is no shell to pop here — read the flag out of /flag.txt on the server.
+
+nc 20.207.193.56 9103
+
+nc 20.207.193.56 9103

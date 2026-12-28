@@ -1,0 +1,52 @@
+BOSTON ASH ARCHIVE - solving notes (BYPASS_CTF)
+
+STATUS: NOT FINISHED. No flag yet. Layers 1-3, the evidence archive and
+batch 1 of 20 are solved. Batch 2 is unlocked but not solved.
+
+HOW TO RUN (Python 3, no extra packages)
+  python3 solve.py Boston_Ash_Archive.sqlite
+Run it in an empty folder. It writes volume2.sqlite, volume3.bin,
+evidence.sqlite and a batch2/ folder.
+
+IDEA: it is a box inside a box. Each box explains how to open the next one,
+in a text row of one of its tables. Some of the clues are deliberately fake,
+so take the answer that MOST clues agree on, then check it with a hash/CRC.
+
+LAYER 1 - rebuild the burnt disk (instructions: table "volume")
+  a) field_probe: find each station's number x (powers x^j in GF(256)).
+  b) address_probe: find the line tag = a*stripe + b (mod 65521).
+  c) bus_probe: find how the bytes were shuffled and XOR-masked.
+  d) sectors: drop bad CRCs, unscramble, rebuild each stripe from any 8
+     stations (like RAID), keep the version whose SHA256 matches.
+  e) join, zlib decompress -> second database.
+
+LAYER 2 - replay the journal (instructions: table "configuration")
+  Find the address line again (mod 65521). For each page, start from the
+  full copy and XOR the patches in order until the expected hash appears.
+  zlib decompress -> third database.
+
+LAYER 3 - 32 small puzzles (table "catalog", data in "fragments")
+  Each gives a 192-byte block starting with RBL7 and ending in a CRC32.
+  Each block names the next one. XOR the 32 "share" pieces together.
+  Result (a token):
+  45d7a76f213668f23547840b8f8f473bd12a51839ba4e7f2dcfa395645d51eb0
+
+EVIDENCE - decrypt table "sealed_evidence" in the ORIGINAL file
+  key = SHA256(token as text); keystream = HMAC-SHA256(key, nonce+counter);
+  XOR, then zlib decompress -> evidence.sqlite.
+
+DISPATCH - in evidence.sqlite, table "journal"
+  Start at the "terminal" digest and follow parent links back to zeros.
+  Read the pieces in forward order:
+  DISPATCH-7F28A63F4593D42F905D8196743FA30CE3D93266E8DAFF88
+
+LAYER 4 - 20 locked batches (table "archive")
+  Batch 1 key = the dispatch. Batch N key = all answers of batch N-1,
+  in order, joined by new lines. One batch can hold SEVERAL puzzles
+  (the format says "repeat" - easy to miss).
+  Batch 1: Phase Mesh (majority vote) and Fragment Pool (follow hashes).
+  Batch 2: Causal Order and Twofold Inventory  <- you are here
+
+WHAT IS LEFT
+  Solve batch 2, use its answers to open batch 3, and so on up to 20.
+  The flag is presumably near the end, but that has not been checked.

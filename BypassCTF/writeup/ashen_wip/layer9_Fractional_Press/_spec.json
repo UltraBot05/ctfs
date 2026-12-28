@@ -1,0 +1,4 @@
+{
+ "record": "Fractional Press",
+ "specification": "A fictional compressor recursively subdivides the half-open interval [0,1) into adjacent subintervals in alphabet order, proportional to supplied positive weights. Each next symbol selects its own subinterval. The final tag is the exact rational integer represented by tag_hex divided by 2^denominator_power, strictly inside the encoded interval. Recover the specified number of characters and validate CRC32. Avoid precision loss.\n\nCanonical answer: full decoded message."
+}

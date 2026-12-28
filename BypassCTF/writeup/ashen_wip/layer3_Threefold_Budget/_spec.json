@@ -1,0 +1,4 @@
+{
+ "record": "Threefold Budget",
+ "specification": "Select a subset of fictional items. Each has three nonnegative costs and positive benefit. The sum in each cost dimension may not exceed its corresponding budget. Maximize total benefit, breaking ties by the lexicographically smallest sorted selected-ID list.\n\nCanonical answer: optimum benefit, `|`, selected item IDs in ascending comma-separated order."
+}

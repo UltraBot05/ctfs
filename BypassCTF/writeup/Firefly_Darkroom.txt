@@ -1,0 +1,47 @@
+CHALLENGE: Firefly Darkroom (150 pts) - author jasuskixd
+FLAG: BYPASS_CTF{wh47_7h3_l19h7_l3f7_83h1nd}
+
+HOW TO GET THE FLAG YOURSELF
+1. Install Python 3, then run:   pip install pillow numpy scipy
+2. Unzip Firefly_solver.zip into an empty folder.
+3. Copy the ORIGINAL Firefly_Darkroom.bmp (641,826 bytes) into that folder.
+4. Run:   python run_all.py
+   It prints the flag at the end (about 30 seconds in my test).
+
+WHAT IS GOING ON, IN EASY TERMS
+Layer 1 - the picture
+  The BMP header says 39,798 bytes but the file is 641,826 bytes.
+  The extra part starts with "SNTRAIL1", then instructions, then locked data.
+  (Saving the picture as JPG or re-saving it in Paint can destroy this.)
+
+Layer 2 - two exposures
+  The picture has 12 pairs of 23x23 tiles. In each pair the second tile is
+  rotated/flipped, shifted, colour-swapped and brightness-changed.
+  Undo that using the "anchor" pixels given in the instructions. At 40 listed
+  positions a value is +1 (bit 1) or -1 (bit 0). All bits together, written
+  as hex, are the password. Unlock with SHA-256 + HMAC, then unzip (zlib).
+
+Layer 3 - a second picture
+  It is 256x128. Compare the blue channel of the left and right halves at a
+  grid of points. This gives a text starting "DISPATCH-", which opens the
+  first of 19 locked records.
+
+Layer 4 - 19 records in a chain
+  Each record is a page of puzzles. The answers, joined by a new line, are
+  the key for the next one. So they must be solved in order:
+   1 seating order, detector grid      10 scrambled rows, hidden plate bits
+   2 film symbols, matrix over 257     11 formula fitting, sequence alignment
+   3 XOR image, walking route          12 moving target, circular convolution
+   4 3-D point clouds, fragments       13 star matching, bit lattice
+   5 datums/beacon, network            14 phase differences, RGB watermark
+   6 3-D frames, bit bus               15 perspective, tree of clusters
+   7 49-piece jigsaw, scanlines        16 Hamming code, data shards
+   8 channel colouring, damaged text   17 placement, bit planes
+   9 record matching, landmarks        18 shape packing, triangulation
+                                       19 the flag
+
+SCRIPTS
+  solve.py   layer 2 (picture -> stage2.bmp)
+  stage2.py  layer 3 and the unlock function (used by the others)
+  s1.py ...  one puzzle step each (names run s1-s19;
+             s1 and s2 together solve record 1)

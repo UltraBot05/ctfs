@@ -1,0 +1,4 @@
+{
+ "record": "Postfix Scriptorium",
+ "specification": "A fictional postfix calculator uses unsigned eight-bit values and six operator tags forming an unknown bijection to ADD(a+b mod 256), SUB(a-b mod 256), MUL(a*b mod 256), XOR, ROL(a rotated left by b mod 8), and MIX((3a+5b) mod 256). Each operator pops the right operand, then the left operand, and pushes a result. Five complete calibration expression results were altered. Recover operator semantics from compound traces and evaluate each main expression as one ASCII byte.\n\nCanonical answer: decoded message, `|` tag:OPNAME pairs sorted by tag, comma-separated."
+}

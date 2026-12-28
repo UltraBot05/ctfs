@@ -1,0 +1,103 @@
+================================================================================
+ CHALLENGE : The Last Retry (200) - BYPASS CTF
+ URL       : https://lastretry.isdf.tech  (24 hand-gesture stages in 88s via webcam)
+ FLAG      : BYPASS_CTF{e2621e83763cad62ce2ae36f6c51}
+================================================================================
+
+SUMMARY
+-------
+The game is a webcam "hand gesture" reflex game, but ALL recognition happens in the
+browser (MediaPipe hand landmarks -> geometry rules). The browser only POSTs pose
+geometry (the 21 hand landmarks) to /api/run; the video never leaves the device
+("only pose geometry is checked"). So no webcam is needed: synthesize fake MediaPipe
+landmarks that the site's own recognizer accepts and feed them to /api/run.
+
+Solve:
+  1. Download the client's recognizer modules.
+  2. Build a synthetic hand-landmark generator; tune ONE folded-finger/tucked-thumb
+     placement so EVERY gesture the game can ask for is recognized.
+  3. Drive /api/run: start -> for each of 24 stages, send 6 recognized frames.
+
+GET THE CLIENT MODULES
+  curl -s "https://lastretry.isdf.tech/gestures.js?v=8"  -o gestures.mjs
+  curl -s "https://lastretry.isdf.tech/tracking.js?v=8"  -o tracking.mjs
+(the exploit imports gestures.mjs.)
+
+RECOGNIZER (gestures.js)
+  features(pose,handLandmarks,aspect,worldLandmarks,modelGestures) normalizes each
+  hand; scanHand() scores each finger "extended" (reach/pip/dip/radial) and detects
+  thumb-to-finger pinch contacts. GESTURES = ~22 single poses (palm,fist,peace,point,
+  thumbs,rock,okay,pinch,pinch_index/middle/ring/pinky,pinky_only,middle_only,
+  outer_two,inner_two,ring_pinky,three,shaka,index_ring,pinch_middle_open,
+  pinch_ring_open) + dual_* two-hand pairs. recognizeDetailed(features,target) ->
+  {label,confidence}.
+
+KEY TRICK
+  Lay the 21 landmarks for an idealized hand (MCP knuckles + per-finger chains).
+  Extended finger points away from palm; folded finger curls in; a pinch bends the
+  pinched fingertip to the thumb tip. The hard part: folded fingers + tucked thumb
+  must NOT register as a pinch/extended. A short random search over the folded-finger
+  offsets and tucked-thumb tip (a,b,c,t3,t4 below) finds ONE placement where all ~22
+  singles AND all dual pairs recognize with high confidence.
+
+REPRODUCE  (Node.js)
+    node hands.mjs     # self-test; must end "bad 0"
+    node play.mjs      # plays all 24 stages; prints {"won":true,"flag":"BYPASS_CTF{...}"}
+Run ~40s (well under 88s).
+
+--- hands.mjs ---
+import {GESTURES,recognizeDetailed,ruleFor,isDual,SINGLE_HARD,DUAL_EASY,DUAL_HARD,features} from './gestures.mjs';
+const MCP=[[-.27,-.94,0],[0,-1,0],[.22,-.93,.01],[.42,-.80,.03]];
+const LEN=[[.42,.26,.21],[.46,.29,.22],[.43,.27,.21],[.33,.20,.18]];
+const DIR=[[-.10,-1,0],[0,-1,0],[.09,-1,0],[.2,-1,0]];
+const FN=['index','middle','ring','pinky'];
+const unit=v=>{const n=Math.hypot(...v);return v.map(x=>x/n);};
+const add=(a,b,k=1)=>a.map((x,i)=>x+b[i]*k);
+const lerp=(a,b,t)=>a.map((x,i)=>x+(b[i]-x)*t);
+function finger(i,mode){const m=MCP[i],L=LEN[i],d=unit(DIR[i]);
+  if(mode===1){const p=add(m,d,L[0]),q=add(p,d,L[1]);return [m,p,q,add(q,d,L[2])];}
+  const P=globalThis.__P;return [m,add(m,P.a),add(m,P.b),add(m,P.c)];}
+globalThis.__P??={a:[0,-0.1586,-0.2997],b:[0,0.2068,-0.13],c:[0,0.4055,-0.3287],t3:[-0.2205,-0.7298,-0.2995],t4:[-0.2732,-0.7759,-0.0195]};
+export function hand(rule){const pat=rule.pattern||[0,0,0,0,0],pinch=rule.pinch?FN.indexOf(rule.pinch):-1;
+  const pts=[[0,0,0],[-.22,-.16,-.03],[-.42,-.40,-.05]];
+  const f=[0,1,2,3].map(i=>finger(i,pat[i+1]===null||pat[i+1]===undefined?(pinch>=0?1:0):pat[i+1]));
+  let t3,t4;
+  if(pinch>=0){const m=MCP[pinch];const c=[m[0]*.55-.17,m[1]-.02,-.52];
+    f[pinch]=[m,add(m,[-.02,-.26,-.28]),lerp(add(m,[-.02,-.26,-.28]),c,.55).map((x,k)=>x+[0,-.06,-.05][k]),c];
+    t4=add(c,[-.03,.05,.01]);t3=lerp(pts[2],t4,.55).map((x,k)=>x+[-.06,0,-.04][k]);}
+  else if(pat[0]!==0){t3=[-.68,-.60,-.06];t4=[-.93,-.80,-.07];}
+  else{t3=globalThis.__P.t3;t4=globalThis.__P.t4;}
+  pts.push(t3,t4,...f.flat());return pts;}
+export function frame(id,rnd=Math.random,noise=.006){const g=GESTURES[id];const ids=g.pair||[id];
+  const lm=[],wl=[];const base=ids.length===2?[.28,.72]:[.5];
+  const T=globalThis.__T??0;
+  ids.forEach((h,k)=>{const pts=hand(ruleFor(h));const s=.22,cx=1-(base[k]+.004*Math.sin(T+k)),cy=.78+.004*Math.cos(T*1.3+k),a=(k?.04:-.03)+.01*Math.sin(T*.7);
+    const j=()=> (rnd()-.5)*2*noise;
+    const r=p=>[p[0]*Math.cos(a)-p[1]*Math.sin(a),p[0]*Math.sin(a)+p[1]*Math.cos(a),p[2]];
+    lm.push(pts.map(p=>{const q=r(p);return {x:cx+(q[0]+j())*s*9/16,y:cy+(q[1]+j())*s,z:(q[2]+j())*s*9/16};}));
+    wl.push(pts.map(p=>{const q=r(p);return {x:(q[0]+j())*.09,y:(q[1]+j())*.09,z:(q[2]+j())*.09};}));});
+  return features(null,lm,16/9,wl,[]);}
+if(process.argv[1].endsWith('hands.mjs')){let bad=0;
+ for(const id of Object.keys(GESTURES).filter(i=>GESTURES[i].finger||GESTURES[i].pair)){let ok=0,min=1,lab={};for(let n=0;n<200;n++){const d=recognizeDetailed(frame(id),id);if(d.label===id){ok++;min=Math.min(min,d.confidence);}else lab[d.label]=(lab[d.label]||0)+1;}
+  if(ok<200)bad++;console.log(id.padEnd(20),ok,min.toFixed(2),JSON.stringify(lab));}
+ console.log('bad',bad);}
+
+--- play.mjs ---
+import {frame} from './hands.mjs';import {recognizeDetailed} from './gestures.mjs';
+const U='https://lastretry.isdf.tech/api/run';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const api=async b=>{const r=await fetch(U,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const t=await r.text();try{return JSON.parse(t);}catch{throw Error(r.status+' '+t.slice(0,200));}};
+let d=await api({action:'start'});console.log(JSON.stringify(d).slice(0,600));const t0=Date.now();
+while(d.ok&&!d.won){
+  const target=d.target;await sleep(700);
+  const samples=[];while(samples.length<6){globalThis.__T=Date.now()/300;const f=frame(target);const r=recognizeDetailed(f,target);if(r.label===target&&r.confidence>=.85)samples.push(f);await sleep(45);}
+  const n=await api({action:'answer',token:d.token,samples,recoveryMs:0});
+  console.log(d.step,d.mode,target,'->',n.ok?'ok':JSON.stringify(n).slice(0,300),((Date.now()-t0)/1000).toFixed(1)+'s');
+  if(n.retry){await sleep(300);continue;}
+  d=n;}
+console.log(JSON.stringify(d).slice(0,800));
+
+NOTE: server validates each answer as 6 pose-geometry samples + token; reverse/
+memory/dual stages still only check the recognized gesture, so sending 6 frames the
+client's own recognizeDetailed() labels as d.target always passes. If any gesture
+fails at >=.85, re-run the short random search (search.mjs) to re-tune globalThis.__P
+until `node hands.mjs` prints "bad 0".

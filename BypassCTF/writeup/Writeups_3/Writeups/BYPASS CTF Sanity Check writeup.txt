@@ -1,0 +1,234 @@
+﻿BYPASS CTF: Sanity Check writeup
+Dec 26, 2026
+Summary
+I cleared the final stage of Sanity Check with a short browser script. It reads each prompt from the page and clicks the page’s own buttons, which beats a time limit of as little as 1.05 seconds per arrow.
+* Result: all three rounds cleared, with one of two lives left.
+* AI use: I used Claude, an AI assistant working in my browser. It read the page’s code, wrote the script and ran it. The organisers told us AI is allowed.
+The challenge
+Sanity Check is a web game at https://16.178.198.97:8443/sanity/ with two stages: a password game, then a final called “Split attention”.
+Stage 1: the password game
+[Password stage: cleared live, steps not recorded.]
+Stage 2: Split attention
+Each of the three rounds has the same steps:
+1. Look. Numbered tiles appear on a 3×3 grid, then disappear.
+2. React. Arrows appear one at a time with a prompt such as “Turn left 90°”. You press the direction the arrow would face after that turn.
+3. Recall. The grid comes back blank with a label such as “Rotate 90° counterclockwise”. You tap where each numbered tile has moved to, in order.
+ Two screenshots: the Split attention rules screen with two lives, and the round 3 board with seven numbered tiles 
+
+Figure 1. The rules screen (left) and the round 3 board during the look step (right).
+One mistake costs a life and restarts the round. Losing both lives ends the whole run. These are the limits shown by the timer bar during the run:
+Round
+	Tiles
+	Look time
+	Arrows
+	Time per arrow
+	Recall time
+	Recall order
+	1
+	5
+	5.5 s
+	6
+	1.55 s
+	8.5 s
+	First to last
+	2
+	6
+	5.0 s
+	8
+	1.25 s
+	8.0 s
+	First to last
+	3
+	7
+	4.5 s
+	10
+	1.05 s
+	7.5 s
+	Last to first
+	What the page gives away
+Everything needed to answer is on the page as plain text, so a script can read it without any image processing.
+The site’s JavaScript bundle, /sanity/assets/index-D-AVC-ZP.js, holds the full list of labels. Both sets are stored in order of clockwise quarter turns:
+Clockwise quarter turns
+	Arrow prompt
+	Grid label
+	0
+	Follow
+	No rotation
+	1
+	Turn right 90°
+	Rotate 90° clockwise
+	2
+	Opposite
+	Rotate 180°
+	3
+	Turn left 90°
+	Rotate 90° counterclockwise
+	The game itself sits in these page elements:
+Selector
+	What it holds
+	.finale .stage h2
+	The current arrow prompt or grid label
+	.signal
+	The arrow: ↑ → ↓ or ←
+	.pad button
+	The four answer buttons
+	.matrix button
+	The nine tiles, top left to bottom right
+	.fuse
+	The timer bar; its animation length is the time limit
+	Working out the answers
+The arrows and the grid use the same idea: count everything in clockwise quarter turns.
+Arrows
+Number the directions ↑ 0, → 1, ↓ 2, ← 3. Add the prompt’s quarter turns and wrap round at 4:
+answer = (arrow + turns) mod 4
+In round 3, for example, ↓ (2) came with “Turn left 90°” (3). That gives 5 mod 4 = 1, so the answer is →.
+The rotated grid
+Number the tiles 0 to 8 from the top left. One clockwise quarter turn moves tile t to:
+new tile = 3 × (t mod 3) + 2 − floor(t / 3)
+Repeat that once per quarter turn. With the game’s own 1 to 9 numbering, each tile ends up here:
+Tile
+	1
+	2
+	3
+	4
+	5
+	6
+	7
+	8
+	9
+	90° clockwise
+	3
+	6
+	9
+	2
+	5
+	8
+	1
+	4
+	7
+	180°
+	9
+	8
+	7
+	6
+	5
+	4
+	3
+	2
+	1
+	90° counterclockwise
+	7
+	4
+	1
+	8
+	5
+	2
+	9
+	6
+	3
+	Round 3 shows the whole process. The path was tiles 4-5-1-9-6-2-7. Backwards, that is 7-2-6-9-1-5-4. After a 90° counterclockwise turn it becomes 9-4-2-3-7-5-8, which the game accepted.
+ The round 3 board before and after a 90 degree counterclockwise turn, with the tap order 9-4-2-3-7-5-8 
+
+Figure 2. The round 3 board before and after the turn. Large numbers are the path; small ones are the tile positions.
+The solver script
+The script watches the page for changes. It stores the path during the look step, answers each arrow after 150 ms, then enters the rotated path with a short pause between taps. It only clicks the page’s own buttons and never contacts the server itself.
+1. Open the challenge at the “Split attention” stage.
+2. Paste the script into the DevTools console.
+3. Click each Start round button and keep the tab in front. Browsers slow down timers in background tabs, which could miss the arrow limit.
+// BYPASS CTF - Sanity Check, final stage ("Split attention")
+// Paste into the DevTools console on the challenge page, then click
+// "Start round 1", "Start round 2" and "Start round 3" yourself.
+(() => {
+ // Position in each list = number of clockwise quarter turns.
+ const ARROWS = '↑→↓←';
+ const PROMPTS = ['Follow', 'Turn right 90°', 'Opposite', 'Turn left 90°'];
+ const ROTATIONS = ['No rotation', 'Rotate 90° clockwise', 'Rotate 180°',
+                    'Rotate 90° counterclockwise'];
+
+ const find = s => document.querySelector('.finale .stage ' + s);
+ const text = s => find(s)?.textContent.trim() ?? '';
+ const buttons = s => [...document.querySelectorAll(`.finale ${s} button`)];
+ const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+ let path = [];          // path[0] is the tile (0-8) that showed "1"
+ let lastArrow = '';     // makes sure each arrow is answered once
+ let recalled = false;   // makes sure each path is entered once
+
+ // Where a tile ends up after some clockwise quarter turns of the 3x3 grid
+ function rotate(tile, turns) {
+   for (let i = 0; i < turns; i++) {
+     tile = (tile % 3) * 3 + 2 - Math.floor(tile / 3);
+   }
+   return tile;
+ }
+
+ function readPath() {
+   path = [];
+   lastArrow = '';
+   recalled = false;
+   buttons('.matrix').forEach((tile, i) => {
+     const number = Number(tile.textContent);
+     if (number) path[number - 1] = i;
+   });
+ }
+
+ function answerArrow(prompt) {
+   const id = text('small') + prompt + text('.signal');
+   if (id === lastArrow) return;
+   lastArrow = id;
+   const turns = PROMPTS.indexOf(prompt);
+   if (turns < 0) return console.warn('Unknown prompt:', prompt);
+   const answer = ARROWS[(ARROWS.indexOf(text('.signal')) + turns) % 4];
+   setTimeout(() => {
+     buttons('.pad').find(b => b.textContent.trim() === answer)?.click();
+   }, 150);
+ }
+
+ async function enterPath(label) {
+   recalled = true;
+   const turns = ROTATIONS.indexOf(label);
+   const order = text('p').startsWith('Last') ? [...path].reverse() : path;
+   for (const tile of order.map(t => rotate(t, turns))) {
+     while (buttons('.matrix')[tile]?.disabled) await sleep(25);
+     buttons('.matrix')[tile]?.click();
+     await sleep(350);
+   }
+ }
+
+ function step() {
+   const title = text('h2');
+   if (find('.signal')) answerArrow(title);
+   else if (title === 'Remember the path') readPath();
+   else if (ROTATIONS.includes(title) && !recalled) enterPath(title);
+ }
+
+ new MutationObserver(step).observe(document.body,
+   { childList: true, subtree: true, characterData: true });
+})();
+This is a tidied copy of the script used in the run. It hasn’t been run on the live challenge, but it won 60 out of 60 games on a simulated copy of the final stage, built from the limits above with a shorter look time.
+The run
+The first attempt lost a life in round 1. The script only knew the prompts from a local practice copy of the game, which didn’t include “Follow”, so the third arrow ran out of time. Taking the full label list from the JavaScript bundle fixed that, and there were no more mistakes:
+Round
+	Arrows correct
+	Tiles correct
+	Grid label
+	1
+	6 of 6
+	5 of 5
+	No rotation
+	2
+	8 of 8
+	6 of 6
+	Rotate 90° counterclockwise
+	3
+	10 of 10
+	7 of 7
+	Rotate 90° counterclockwise
+	Each arrow was answered about 0.15 seconds after it appeared.
+ Two screenshots: the One life down screen from round 1, and the final win screen showing the flag 
+
+Figure 3. The life lost in round 1 (left) and the win screen with the flag (right).
+Flag
+BYPASS_CTF{sanity_445ef0019fdabf189bbf7632e6b12dd1865ec9ed290fdd37}
+The lesson from this one: get the full list of prompts from the page’s code before starting, not after losing a life.
+ /

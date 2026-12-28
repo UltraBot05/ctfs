@@ -1,0 +1,101 @@
+"""
+================================================================================
+ CHALLENGE : The Forgotten Supply Cache (150)  -  BYPASS CTF
+ GIVEN     : surveillance_frame_09.png
+ FLAG      : BYPASS_CTF{7_eleven}     (accepted by the scoreboard)
+================================================================================
+
+HOW TO REGENERATE THE FLAG
+--------------------------
+This .txt file is also a valid Python 3 script (standard library only, offline).
+Put it beside surveillance_frame_09.png and run:
+
+    python -I "The Forgotten Supply Cache.txt"
+
+This is an OSINT challenge, so finding the place and reading the shop signs is
+done by eye. The links below let you repeat that. The script checks that you have
+the same image, then measures which shop across the street faces the hidden one.
+
+WALKTHROUGH
+-----------
+1. The image is a Google Street View screenshot (watermark "(c) 2026 Google").
+   Clues: NYPD vehicles, a Pret A Manger on a corner, a green subway entrance
+   beside it, stainless-steel columns with white panels above, and a pale
+   limestone building across the side street.
+
+2. Those match 100 Church Street, New York, on the corner of Church Street and
+   Park Place. The camera was on Park Place.
+
+3. This is the exact panorama, already turned the right way. The same NYPD
+   vehicles, orange TWO WAY TRAFFIC AHEAD sign and grey car are in view:
+   https://www.google.com/maps/@?api=1&map_action=pano&pano=OolkU_X5q2kgXpcYOxOmsQ&heading=180
+
+4. In Street View the hidden sign is readable: SALAD BOX.
+
+5. Turn around to look across the street from the same spot:
+   https://www.google.com/maps/@?api=1&map_action=pano&pano=OolkU_X5q2kgXpcYOxOmsQ&heading=30
+   From left to right: The UPS Store, a black service door, 7-Eleven.
+
+6. The script measures which of the two shops faces Salad Box. The 7-Eleven
+   frontage overlaps it. The UPS Store is off to one side with no overlap.
+
+7. Flag rule: lowercase, spaces become underscores. The accepted flag also has an
+   underscore in place of the hyphen in "7-Eleven": 7_eleven
+"""
+import hashlib, math, sys
+from pathlib import Path
+
+SHA256 = "fe7e14001f1fb2fc96451ce5ce17ec5b25b10ec145d864d922afe5bbe20854f6"
+here = Path(__file__).resolve().parent
+img = Path(sys.argv[1]) if len(sys.argv) > 1 else here / "surveillance_frame_09.png"
+if hashlib.sha256(img.read_bytes()).hexdigest() != SHA256:
+    sys.exit(f"{img} is not the image this write-up was made from")
+print("Image matches:", img.name)
+
+# Camera = origin; units = metres (east, north) from 40.7134096, -74.0095804.
+# Facade lines come from the OpenStreetMap outlines of 100 Church Street
+# (way 75309462) and the building opposite (way 277904762).
+SOUTH = ((-55.6, 20.2), (10.2, -19.1))
+NORTH = ((-12.5, 18.4), (20.1, -0.8))
+
+# Shop edges read by eye, in pixels, from 393 px wide, 90-degree views:
+#         name             view heading, left x, right x, facade
+HIDDEN = ("Salad Box",     210, 130, 245, SOUTH)
+ACROSS = [("The UPS Store",  0, 115, 212, NORTH),
+          ("7-Eleven",      30, 225, 362, NORTH)]
+WIDTH = 393
+FOCAL = WIDTH / 2                      # 90-degree field of view
+
+(ax, ay), (bx, by) = NORTH
+length = math.hypot(bx - ax, by - ay)
+street = ((bx - ax) / length, (by - ay) / length)
+
+
+def position(heading, x, line):
+    """Where a pixel column meets a facade, in metres along the street."""
+    b = math.radians(heading) + math.atan((x - WIDTH / 2) / FOCAL)
+    dx, dy = math.sin(b), math.cos(b)
+    (px, py), (qx, qy) = line
+    ex, ey = qx - px, qy - py
+    t = (ex * py - px * ey) / (ex * dy - dx * ey)
+    return t * dx * street[0] + t * dy * street[1]
+
+
+def span(shop):
+    _, heading, left, right, line = shop
+    return sorted((position(heading, left, line), position(heading, right, line)))
+
+
+h0, h1 = span(HIDDEN)
+print(f"{HIDDEN[0]:14s} {h0:6.1f} to {h1:5.1f} m along Park Place")
+overlap = {}
+for shop in ACROSS:
+    s0, s1 = span(shop)
+    overlap[shop[0]] = max(0.0, min(h1, s1) - max(h0, s0))
+    print(f"{shop[0]:14s} {s0:6.1f} to {s1:5.1f} m, faces it for {overlap[shop[0]]:.1f} m")
+
+store = max(overlap, key=overlap.get)
+if overlap[store] == 0:
+    sys.exit("No shop faces the hidden storefront")
+print("Facing store:", store)
+print("BYPASS_CTF{" + store.lower().replace(" ", "_").replace("-", "_") + "}")

@@ -1,0 +1,123 @@
+# Free Bonusssss — Writeup (OSINT, 100 pts)
+
+**Flag:** `BYPASS_CTF{F0LL0W_GuYS}`
+**Author:** Jack Sparrow
+**Category:** OSINT / Social
+**Difficulty:** Easy (but sneaky)
+
+---
+
+## What you're looking at
+
+You open the challenge and get a little popup:
+
+- Title: **Free Bonusssss** (100)
+- A line that says **FOLLOW FOR FLAG**
+- A text box already filled with *"BYPASS ain't for you bro, go play m…"*
+- A SUBMIT button, and `0 Solves`
+
+First instinct: "that text box is trolling me." Correct — the pre-filled text is a
+**decoy**. That box is the normal flag-submission box; you just paste the real flag
+there at the end. The only real instruction is the big one: **FOLLOW**. Follow *what*?
+The CTF's socials. So this is an OSINT challenge: go find the right account and look.
+
+---
+
+## Step 1 — Find the CTF's social accounts
+
+You don't magically know their Instagram, so start from what you *do* know: the CTF's name.
+
+1. Search **"BYPASS CTF"** → it's listed on **CTFtime** (event: *BYPASS CTF 2026–27 Qualifiers*).
+2. The event page tells you who runs it: the **ISDF Club at AIT Pune**, plus the official
+   site `bypassctf.isdf.tech`.
+3. Find them on Instagram. The club account is **@isdf_ait**, and its bio points to the
+   dedicated event account: **@bypass_ctf**  ← this is the one that matters.
+4. @bypass_ctf's bio has a Linktree (`linktr.ee/Bypass_CTF`) with all their links:
+   Instagram, Discord, LinkedIn, Unstop, WhatsApp.
+
+> Tip: for "follow for flag" challenges, the organiser's **main event account** is almost
+> always the target, not a personal or sponsor page.
+
+---
+
+## Step 2 — Actually FOLLOW and log in
+
+The flag content lives in **Instagram Stories**, and Stories only load when you're
+**logged in**. So:
+
+1. Log into Instagram (any account is fine).
+2. Go to **@bypass_ctf** and hit **Follow** (it's literally the challenge name).
+3. Look at their profile picture — if it has a **coloured ring**, there's an **active Story**.
+   That ring is the whole game.
+
+---
+
+## Step 3 — Watch the Story to the very end
+
+Open @bypass_ctf's active Story. During the event it had a handful of segments
+(event-live hype, scoreboard screenshots, etc.). Keep tapping through them.
+
+The **last segment** is the important one:
+
+- Caption: **"Haveee a lookk on our Platform ✨"**
+- A **56-second screen-recording** of the CTF platform
+- Big warning at the bottom: **"⚠️ Don't Skipppp"**
+
+That "Don't Skip" is the hint. **Watch the whole 56 seconds.** In the **final ~5 seconds**,
+the recording opens the *Free Bonusssss* popup and **types the flag right into the box.**
+
+> Stories vanish after 24h, so you have to catch it during the event. If you miss it,
+> the exact same frame may get reposted — the point is: look at the *live* story, not just
+> the permanent posts/highlights.
+
+---
+
+## Step 4 — Read the flag carefully (this is where people trip)
+
+On screen the box shows:
+
+```
+BYPASS_CTF[FOLLOW_GuYS]
+```
+
+Don't paste that verbatim. Fix three things:
+
+1. **Brackets → braces.** Every flag on this platform uses `{ }`, not `[ ]`.
+   The brackets in the video are just styling.
+2. **Leetspeak.** It's `F0LL0W` with **zeros**, not the letter O.
+3. **Exact casing.** It's `F0LL0W_GuYS` — capital **G**, lowercase **u**, capital **Y** and **S**.
+   Flags are case-sensitive, so `FOLLOW_GUYS` will be rejected.
+
+Final flag:
+
+```
+BYPASS_CTF{F0LL0W_GuYS}
+```
+
+---
+
+## Step 5 — Submit
+
+Paste it into that same *Free Bonusssss* box (the one with the joke placeholder) and hit
+SUBMIT. Done. 🏴‍☠️
+
+---
+
+## Heads-up: the audio files were a trap
+
+During this challenge two WhatsApp voice notes were floating around and *looked* like they
+might hide something (stego). They don't:
+
+- No data appended to the files, nothing hidden in the metadata or strings.
+- The spectrograms are just normal speech.
+- They're lossy MP3s anyway, so sample-level hiding wouldn't survive the compression.
+
+**Ignore them.** Not part of this challenge. Don't rabbit-hole on red herrings.
+
+---
+
+## One-line summary
+
+> Follow **@bypass_ctf** on Instagram → watch their **live Story** to the end → the
+> **"Don't Skip"** 56-second clip types the flag in its last frames →
+> `BYPASS_CTF{F0LL0W_GuYS}`.

@@ -1,0 +1,4 @@
+{
+ "record": "Overlapping Export",
+ "specification": "Each record gives its global starting index and cyclic left rotation. The 16-cell fragment wraps around a 101-cell source. Overlap is exact.\n\nCanonical answer: requested cells comma-separated."
+}

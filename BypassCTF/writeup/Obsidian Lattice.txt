@@ -1,0 +1,3748 @@
+================================================================================
+ CHALLENGE : Obsidian Lattice (200) - BYPASS CTF   (author: jasuskixd)
+ GIVEN     : Obsidian_Lattice.json
+ FLAG      : BYPASS_CTF{obsidian_lattice_585116ffe1087faf5185db9c00b2f23a}
+================================================================================
+
+SUMMARY
+-------
+The bench identifies the prime field as F65539. Each stream has two
+affine calibration maps. Invert them by consensus, then recover the sum
+and product of the two degree-nine polynomials using error-correcting
+interpolation. The square root of S^2-4Q separates the two polynomials.
+Permute the four coefficient vectors and use the length and CRC32 packing
+to identify the dispatch string. The solver validates this automatically.
+
+The archive is a chain. For entry i, XOR its hex ciphertext with
+SHAKE256(b'OL' + u32be(i) + UTF8(previous)).digest(ciphertext_length),
+then inflate with zlib. Entry 1 uses the recovered dispatch as previous.
+Each of entries 1 through 54 contains two cryptograms. Join their
+canonical answers in printed order with one LF and no trailing LF to
+derive the next key. Entry 55 contains the UTF-8 flag.
+
+REPRODUCE
+---------
+Place Obsidian_Lattice.json and obsidian_solver.py in the same directory.
+Use Python 3.10 or later with numpy, scipy and Pillow installed.
+  py -3 -m pip install numpy scipy pillow
+  py -3 obsidian_solver.py
+The solver writes decrypted folios and canonical answers to .obsidian_work.
+An optional --resume flag reuses existing answer files. The verification
+run described here did not use --resume and reached the flag in about 24s.
+No online submission was made.
+
+FOLIO METHODS AND CANONICAL ANSWERS
+-----------------------------------
+
+Folio 01
+--------
+Differential Stream
+  Decode XOR-differential frames, validate CRC and parent links, then check the archive SHA-256.
+  Answer: I744ME4VZWTA7EN5YKIH3DLVDIFOF53TQXUE7ZN2X423VEL7
+Residue Chronicle
+  Fit each affine channel calibration by consensus, invert it, and use CRT plus SHA-256 to reject false residues.
+  Answer: 323994171167660542287463838394266589203189186|C03,C05,C09,C15,C21
+
+Folio 02
+--------
+State Bus
+  Invert the per-state output bijection and follow the recovered state transitions.
+  Answer: 0110000203230310113113203301022301021333132133233022100121011120103223303010033333322
+Network Projection
+  Recover the exported vertex order from labels, fit binary adjacency rows with RANSAC, and check symmetry.
+  Answer: V00>V01,V00>V21,V00>V24,V01>V02,V01>V13,V01>V17,V01>V21,V01>V22,V02>V03,V03>V04,V03>V12,V03>V15,V03>V16,V04>V05,V04>V09,V04>V10,V04>V18,V05>V06,V06>V07,V07>V08,V07>V12,V07>V16,V07>V24,V08>V09,V08>V22,V09>V10,V09>V18,V10>V11,V10>V24,V11>V12,V11>V15,V11>V18,V12>V13,V13>V14,V13>V18,V13>V22,V14>V15,V14>V17,V14>V19,V14>V24,V15>V16,V15>V22,V16>V17,V17>V18,V17>V23,V18>V19,V18>V24,V19>V20,V20>V21,V21>V22,V21>V23,V22>V23,V23>V24|7,19,21,2,13,23,1,9,24,0,12,6,20,18,15,4,14,3,8,22,5,11,17,10,16
+
+Folio 03
+--------
+Split Codeword
+  Subtract the monic term, use error-correcting interpolation, and evaluate the polynomial over the field.
+  Answer: 18,22,48,76,134,147,150,206,220
+Adjacent Powers
+  Use the adjacent powers to recover the one-step permutation, then invert it.
+  Answer: 8,11,14,30,20,6,5,35,10,32,35,42,22,6,8,0,15,8,0,31,29,2,10
+
+Folio 04
+--------
+Black Pendulum: Phantom Clock
+  Enumerate bounded initial states and divisors, filter by terminal state, and fit sensor shift, gain and bias by consensus.
+  Answer: 142,-27,31,248,-1,2,474|12,56,76,80,84,92
+Stripe Morgue
+  Group shards by tag, recover each column with polynomial error correction, and validate the chunk CRCs.
+  Answer: 38ETP3MUXH4XLQEFCWSAGNKJTSRBHJRDY4HAZPGRSN8XEVUNQH5SSTK3PBSHAVJZPECDG5B8LRN7KEPDRGTC6UNSNN9BNLKB2XCQCSTCRW3FSG6MZAGBKCT8KYYVYBY53399YQ4J6JWR5RVGRNB77UXAMFKLTFZ3NA4EV7DKTQFJG2ZPU9JQPKY7EVN6CQYXHJR3BN9WV55FKT8BRTPBM8E73PPSXYGF939LXHQ635DG85UEG5Y453QPS8RJGXAJ7698PRG8965J9LVGWY3ZMENN43ZFR3E4X52JPCQMV2RN9YL5M7E9K79MGX9DVUET399MLEG8DJVEUQ4P98JEKXRT4TA6VYC2RMR4T67QBX4WDGG72ZDRPEGAWG7LYSJM7UHRH26UKZLHZSZ5BGLHA4EWY5TAYQM4MWZDJB8ZTFDE2VR4NSAX4DY99D8LLRL5AWR9NNKZMHQRY9TBRKS7DEATNAHQ9H2V5688ZKR97F6TKCD2JAUCFZ4UV6E2DRKNUHCB3FZ2ZE3V6MLG2JGPDKAF3WP6W539BFJQWK8FHUJLYSCZCUAKFKKVSCPW2ZWFPXNKHK4WAAARQZ7KZ9MPXM36ESMNS7CXS8SJXAWQD8WST7MDYJJ7Z6RNHMZT6QEXDBMUR4CLTVAT8J4RWJLJKEVTGVU2G3Y8BT4RMVKLXHYMU4BDWAGCERU8RKLCVJ89UYAC64Y9E2G2N2UF4S3D6UZMVYJH34CGE4V9RQAAB56HKEZXT2NPQ2BBJ6QP5M6NNTB3SUUSNFYH9U8VRUGHXCC3UWGXPMBH6HX3RYQEASKWHPYG9UCQASEW6AXNR979B8GRWNTSQBEW76Y9C6TNU2LVW7KGMCEPNJCTNNNHZUS3ZY5FPASK59CXTQ98CDSPXSARLVRAUA39N9XY37KDRPN7736YBKQU8L2J5GCSKFRL7PMB5QAN7R7DFZSF3CPADH33AED7JPRE7ZTP6CYJA4DG6MQ95GJ7MV9SQBQBL59GQUAG6M25M95AU6H6AURWM94Y4BN4RQRARH4EBNC9UNNFQ28SKWV3AJXYU4TQQVNLBSZK8KCYAQ7YG73LQLRE5A5CXHLK2F6XGBYBJ5UDXZNX8Z3R92RW|2252MHE86,3X8NQHUTG,5CW5YFRGK,968MKAPNJ,AJVRPZKUP,BX6VCZLZJ,G4DKM4SHN,LW27GTB5K,NF64PFYEB,PEFU7AEPH,UR7YUN4WH,VX2GS6ZH5,WR6EUE6KR,XY4W3W39L,YDH2LKZMG,YEVV9WVBB
+
+Folio 05
+--------
+Transposed Bitplanes
+  Fit the bit permutation and XOR polarity from calibration, expand the RLE planes, and verify SHA-256.
+  Answer: XVGJTRJ2GLFRBVV6RRVYGYSUVY4NCDGDI5LGYKBOMWH7H5HJ
+Reversible Loom
+  Enumerate the 256 circular cellular rules and rotations against calibration, then reverse the two-row updates.
+  Answer: 193,45,65143769087210,91604109040069
+
+Folio 06
+--------
+Serpentine Film
+  Undo row masks and alternating scan direction, then extract the indexed alphabet symbols and verify SHA-256.
+  Answer: WYMGLKSMD4M2AA7OQTWBNQRE4MLZLR6V
+Ivory Mosaic: Missing Runs
+  Enumerate possible line runs, propagate row/column constraints, and search for the board satisfying the quadrant and diagonal counts.
+  Answer: 111011111000010011001111011011000010011011111000100011111100110010011001101111110110011001101101001000010011110100101110110010111001100110010111011001011010111011101111101101101000000111011100000101011110010001011111001000000010101110100110011001111010111111110010110000100110111010111100011111111111011011000010101001110000110001011001101001111011110000100110010111111011100010100001101111111101011100110100001001011100010111100011000100100001000001101011110001110001001110110110101110000101110110110001000111001111000111001111110100001110111111010010000011111100100111110000
+
+Folio 07
+--------
+Subset Transcript
+  Meet in the middle on the two halves of the items, matching count, weight sum and cubic-index sum; check SHA-256.
+  Answer: 1,4,5,8,10,11,15,16,17,20,25,26,30,31,32
+Overlapping Export
+  Undo each fragment rotation, place it at its circular offset, and validate overlaps and the target hash.
+  Answer: 172,168,230,94,234,90,73,113,10,110,38,36,147,44,222,217,115,100,143,200,124,175
+
+Folio 08
+--------
+Glass Orchard: False Plates
+  Find geometrically valid fiducial triads in each plate, read channel LSBs at the lattice points, and select CRC-valid fragments matching the combined CRC.
+  Answer: GMAGXGDQ3ZWGZ7MDXDRWY49Q5M72D4ZGJG7GTTRV7A6WM8UZ755C9SGTMRKP
+Matching Vault
+  Fit signed axis permutations and offsets on calibration, then match records on four of five channels.
+  Answer: 43ZYLST:NNT8DE5,5H68FZ2:58E3UEY,798ECTL:233CDHG,89FQSTB:AGK3826,A6YBWKL:9NPPMNL,ATSWAZK:W2YEHCV,AWZBU46:APPDB33,DW5Y8Q8:9P5PXYQ,GEMNSF5:FFUR388,GPFLT9N:XS2QHEW,GWU8SQ9:9UQERW9,MBPZ6PE:GAE74NP,PK67FG6:YPTYTC9,PMUJENY:3WSTMHZ,Q2LQCRG:W638CLF,QL5UEPZ:F7GB5S2,RFME45M:82YE6EA,RSME77D:TFH5QDK,TRX45BF:S7JACMP,UQ8AAWL:A5BE3H5,VM6MC99:DMN3X9D,YBZD2WP:AHMKG3V,Z9F2Z3G:TV2UFQ3
+
+Folio 09
+--------
+Composite Register
+  Fit each affine field output with consensus, invert the resulting matrix per target block, and verify SHA-256.
+  Answer: SKAJQGFP6JQVHD37Y6N2GU97ENEYWTLX
+Resonance Kernel
+  Fit a bounded nine-tap kernel and bias from clean calibration subsets, then try ring rotations and invert the causal filter against CRC32.
+  Answer: 4AS5URQN8WQR254MVHQZAZ33CAFDPPCQ84NF4MDJV5QSPUYYXJXGZRXLNW9AZSWLC6FF69FFVHGN54AUCZHERHWYMBMQS7AW|1,2,3,1,2,-3,3,-2,-1,6
+
+Folio 10
+--------
+State Echo
+  Recover trusted first emissions and infer transitions from repeated second emissions, then decode and hash the serialized table.
+  Answer: ABBBADAAABCBBBBBAACCCDAABBBABCDBAAADBABABCCAABABDDBDCDADBAABBDABDBBACDDADDDDBCDCDDDBBABDBABCDDDBDABCDADBACBACDAADBBCBDCBCCAABCCACCBABBACABACDCBCDACACDDDACACACCCDDADACDDBDBDCBBCACCABCBACCDADACCDDBAACBDBAAACDBDAABDCBDCCDBB|3bfd2d76269cc25dfeceb075ee55da74dec0c30ad91a1f07d5a5fd9c1c3559da
+Orphan Recurrence
+  Find the common order-nine recurrence with Berlekamp–Massey and run it backward from the trusted terminal samples.
+  Answer: 137,19,225,45,1,224,129,23,186
+
+Folio 11
+--------
+Column Cipher
+  Infer the block-position permutation and symbol substitution from paired probes, then invert and verify the message hash.
+  Answer: ABRULKGYGKY2UU69NGQJGEBRNJJWTSAB
+Threefold Budget
+  Search the three-dimensional budget-constrained subsets with a remaining-benefit bound and lexicographic tie-breaking.
+  Answer: 1353|B05,B09,B10,B11,B12,B13,B15,B21,B23
+
+Folio 12
+--------
+Erased Stripes
+  Validate shard CRCs, recover the missing lane by XOR parity, and verify the reconstructed archive digest.
+  Answer: 5IHNGKPWBOI3GDS6TX6IJ4FXMRTN3YIWZHCIZHDNOOVG55X4
+Parity Cathedral: Twin Choirs
+  Recover the symmetric sum and product polynomials by error correction, take a polynomial square root, and separate the two streams.
+  Answer: 36757,43105,37882,58234,54100,9716,65401,57535|46745,62212,42540,40420,45450,36803,54469,43226|2286,3303,5381,13644,17854,21372,25396,28882,29332
+
+Folio 13
+--------
+Calibration Film
+  Classify red-channel pixels by calibrated nibble prototypes, undo row shifts, and unpack high/low nibbles.
+  Answer: NPU35GXI6FBMQCIXATQYIUB26JCNHWYHCEI73YMNXR2XF56P
+Reservoir Relay
+  Send integral flow along shortest residual paths until the demand is met, then report the positive edge flows and cost.
+  Answer: 173630727|P001:1,P003:20,P012:1,P029:17,P030:4,P058:17,P064:4,P087:4,P092:11,P093:6,P110:4,P113:7,P115:4,P123:8,P124:6,P125:6,P126:6
+
+Folio 14
+--------
+Projection Calc
+  Eliminate the last row and column using trusted totals, then fit a bounded integer grid to a consensus of projection equations.
+  Answer: 222201110123122203300123231123132021|H07,H11,H12,H23,H36,H49,H57
+Unglossed Register
+  Segment compound inscriptions with a prefix-free lexeme dictionary, then decode the long inscription and check CRC32.
+  Answer: RRJP3329RZ5HQMFABN6HMQ6CET7GZB4B9AXTJBKGMAHPTP64982JPVAYCCUE29MXU79P6KNA82LKMJP3P9L4DDLQA9ZDSE29483SC5F2ASA2688VDEHBZPZLZ7597VTCST9485EEZFPC|zcb,gq,gc,mjwz,ya,wsp,qg,tu,szw,gvd,jdns,awce,fz,xuk,mn,ptk,rgb,eh,gy,qhc,qq,hrey,bgr,zywu,uwu,dqx,dyw,hcfk,tsz,as,kgt,tja
+
+Folio 15
+--------
+Interaction Ghost
+  Try each feature pair and fit bounded integer affine-plus-interaction models by random clean subsets; identify the false rows.
+  Answer: 3,4|0,-7,2,-3,8,4,13,-2|I01,I04,I12,I15,I17,I18,I19,I20,I21,I23,I28,I29,I33,I39
+Frozen Recurrence
+  Fit recurrence coefficients from the exact seeds and first post-seed samples, validate one altered sample per trace, and forecast.
+  Answer: 6763,58937,17719,26955,49026,56153,18693,53522,40458,40973,50826|13553,21240,17395,231,4068,54852,24115,46178,63161,42422,873,3234,59271,30573,34095,24382,64281,397,16823,13999,29271,17939,21606,37455,6272,34703,27330,17746,7638,43839,25959,40986
+
+Folio 16
+--------
+Archive of Echoes: Broken Directory
+  Try both header revisions, undo whitening, RLE and XOR-delta coding, then search the parent-tag chain using the terminal CRC and SHA-256.
+  Answer: RBTRYPENLP95LNTBG46UEQ9S2N6J7B6T6SDJPV62RWNS56CGDGRCWBYSHPDD8958DBET3RZCFMWN3G49NRE4QHKPFQSBF6M6A2TAA9PC9ASBY3CGRQ2U2FDK3KS4V4ZFUXV2JEUD7SDRQ6PR99ZWZKPVT26D3Z9KQXM7UEGPCVMJTQ9QPQ2LJAT86G5XX9BC3KXQMF97Z3G4A4P4N9B94DPB3MJ4N9KJBNTWGJ7WKYUREJMLDLU86TDN5SV47DKA8WXDZSQHFM3HJZ5QJADR5LLW2QYN82CZ3LJEF2CFJHB2DTM4TC3MNRGBTEWGBP5MN7B7AUH7XF4BAXHRSPGU4NQCMB7Y3BC8K7KMBEQRBHYL3JUBNZACDY7MCEHHTKP7RZVHFMVBRSJSB79N7RVUMM4EA4PFXL9D9MTATA4V6B2VRHYXQUB39Z8BHFLRZN7MEQV6RPYC6TS5LFMQXZLS5QU3DMY5KKL6RZ68YY84N8M8M2HXQHUUBTKP9YMNQD8AEAA4GYCW6BDP9SV9XCXPC8C8J7LZ7XZSW8WW7JJERZAAXRLVQE92CJMQTPR35UMR5YA7PYABC65C4XL2GVG6D9CAMV4MUQD5ZZMZZ3X2B8U6KNSXULRRX6ZNJ29V5Z9ASV7W82NHEN2PURC27EWBM52A5FDCEQCC4P6ESN8ZFE9ZDNU4XTAR4J6HPFZZ4PX8AKDG6KYW9K8PGAW8UWYJ8PRAXBUFVNP2T5BFCUJQHS49RGTQLMR6Z2XJ55JUWVDRL2XPL8PDEKSRF83YNGTHH4KDNS2WZQ5Z2PPHTUN9SJEC8VYLWZS77MQJGBQPZPKN87VJGEVUS6GM875X6CKFWUT6836HK8W5LRMBGSCS9QZB9E3ZV5T4G5H4LYLWH24CF36SBWFAZDK26BG5NS3M2VYV3KZTB3EQZ67LLF338EVKJUHWM
+Rational Refraction
+  Solve the rational interpolation equations with an error locator, cancel the common factor, normalize the denominator, and list mismatches.
+  Answer: 56830,21713,38386,55656,20405,13048|61644,11051,44567,56087,1|2652,15251,20405,26615,29520,40084,43995,47462,50523,52613,60642,61702
+
+Folio 17
+--------
+Interference Spectrum
+  Use branch-and-bound graph coloring with a remaining-cost lower bound and lexicographic tie-breaking.
+  Answer: 770|200201333333122202103
+Binary Lattice
+  Fit each affine GF(2) parity mask by random-subset consensus, then invert the binary map.
+  Answer: a0e57,eb718,1312b,2a5e3,40bdd,1de8a,896a4,03cd3,7d61b,49357,92a92,b59f1,1b56e,6fc83,036ae,4eabb,c338f,59352,83835,31614,8bf39,858f6,deca4,0c3ee,b6567,13339,9e672,3ccf2,099ca,f0121,1f962,f7fdd,3d72a,5cb89,fb099,efb36,a48d8,48968,9e84d,ee8fa,0d945,cb1e6,b70a8,29b08,ac036,bd077,c6941
+
+Folio 18
+--------
+Clockwork Oracle: Scrambled Register Bus
+  Enumerate the opcode bijections, match register signatures across compound traces, undo the export bus and reverse the VM program.
+  Answer: 0a926255698bdd477afb9c121070700faf488230|18,19,17,1,13,16,10,8,0,3,5,7,9,6,11,14,2,12,15,4|22:ROL,69:MIX,116:XORMIX,123:SWAP,174:ADD,198:XOR,221:MUL
+Balanced Severance
+  Enumerate balanced vertex sets containing zero, enforce quotas, and minimize cut weight with lexicographic ties.
+  Answer: 1343|0,1,2,4,6,10,11,12,16,18,19
+
+Folio 19
+--------
+Congruence Matrix
+  Fit each modular linear table on five-row subsets, reject three false rows, and combine coordinate residues with CRT.
+  Answer: 37803487,571141020,663627201,856729370,926732305
+Packed Oracle
+  Infer the three packed-field positions and XOR masks from fixtures, unpack the instructions, then use the clockwork VM reconstruction.
+  Answer: 88911501e835de794b20da14f5d2e5ce|1,2,0|163,168,126|4,8,6,5,15,0,3,10,13,9,14,7,2,11,1,12|68:ADD,127:MIX,155:ROL,168:MUL,184:SWAP,208:XOR,221:XORMIX
+
+Folio 20
+--------
+Triangular Function
+  Fit each output bit as a GF(2) linear term plus its candidate lower-bit product, then invert bits from low to high.
+  Answer: M79KV7NACQE5XUF6VLEVXCPT86EUDKYJ
+Carry Cipher
+  Enumerate the affine multiplier and offset with a shared restart state, then invert each feedback step.
+  Answer: JVK3AUY6YM3S3376DQ8KWNZAD6TKCPSZ
+
+Folio 21
+--------
+Prism Matrix
+  Recover the output permutation from label calibration, fit and invert the affine map, then remove canonical-output feedback.
+  Answer: SPSARFWYMW63GSB3DTOUGN5HU5H34WJIPTFZUPMQNIRVQ3TRTKGY4QOTAG5IDZIF5A5GJRNDOW4N3D|K03,K07,K18,K21,K24,K27,K29,K33,K35
+Composite-Ring Cipher
+  Fit affine rows modulo 65536 using unit pivots and consensus, invert the map, and unpack big-endian words.
+  Answer: V7JMAYKGYFDSZVC5W7GG7CHBGWTGN7AW5YJQJR8PVBHHSYB8
+
+Folio 22
+--------
+Polyform Foundry
+  Generate rotated/reflected anchored placements and search for an exact cover of the non-hole board cells.
+  Answer: 3MDUL:3.2,2.3,3.3,3.4,3.5|4SVSS:4.5,3.6,4.6,4.7|4TZHL:5.2,5.3|6SSVA:4.8,5.8|7GV2L:1.1,1.2|8BUDK:4.2,4.3,4.4|A56CU:7.0,8.0,8.1,8.2,8.3|A5KBT:0.1,0.2,0.3,0.4,1.4,2.4|AA2EC:7.6|AJAXG:1.7,1.8|BKZSQ:7.4,8.4,7.5|DL6NM:6.3,5.4,6.4,5.5|DVTV5:2.5|J4RT3:5.7,6.7,7.7,6.8|LG24X:8.5|N5NUB:6.0,5.1,6.1,7.1,7.2|NNLG9:5.6|NQVBN:0.5,1.5,0.6,1.6,0.7,0.8|PAWCB:8.6,8.7,7.8,8.8|S4WKP:2.7,3.7,2.8,3.8|V26Y9:3.0,4.0,5.0,4.1|WNNDS:0.0,1.0,2.0,2.1,2.2
+Perspective Survey
+  Fit a rational homography from four-point subsets, validate control-point consensus, and test integer source coordinates.
+  Answer: 7,6
+
+Folio 23
+--------
+Circular Multiplication
+  Recover the circular-convolution kernel from probes, invert its circulant matrix, and remove zero padding.
+  Answer: XPP38SZC3QEB9SSDEBBZEUWN6CY5KV6C
+Weighted Syntax
+  Use interval dynamic programming over binary grammar rules, comparing both cost and serialized tree.
+  Answer: 116|A(B(D(A(0),B(2)),B(D(A(1),B(A(3),A(1))),B(2))),D(A(0),B(D(A(0),B(2)),B(A(3),C(A(1),C(A(0),C(A(B(2),D(A(3),B(2))),C(A(3),C(A(3),C(A(1),C(A(3),C(A(1),C(A(0),C(2))))))))))))))
+
+Folio 24
+--------
+Trellis Echo
+  Fit the three parity masks and polarities from training, run a 16-state minimum-Hamming trellis, and check the payload CRC32.
+  Answer: P6G3CE29HHAK49D2LX7P6SSGMKYGL7LELL7EQE3MPT4YP6GZHLK4C8ZGL699LGL5Q5UWQZW5EYU43VC99C6FEAW3PS|31,23,17|001
+Locked Circuit: Clockwork Labyrinth
+  Run shortest-path search over position, collected keys, opened doors, switches and time modulo five, with lexicographic path ties.
+  Answer: 115|DULLDDLLLLLRRRRRUURRRURRDRDRRRUUUULUDLLULULLULLLLDLLUULLUUUURRDULLDDDDRRRURRRRUUUUDDDRRRRRRUURU
+
+Folio 25
+--------
+Integer Lifts
+  Reverse the integer square-add operations in reverse order and verify the initial-cell hash.
+  Answer: -29,-17,-24,-11,3,-6,13,24
+Textile Codec
+  Recover the initial MTF table by witness majority, expand indices, invert BWT for candidate primary rows, and validate CRC/parent chains.
+  Answer: UCEMGLVYCZCXFVJ4CGW24WA8PMY723A4F9SGUK7W3KU6VUMALFAZAUJGZMH2LVXCAZLTT4NV6PLXENCLTEMWDZPJLVB3VNRKVYGQ6CT5F9JJCP5ZMVQF6D5872RWN53UL4GBZNTE3P89TXHNLJCQH73G9CAFVLKVXVLGT2VBT7M7XW6KTGBLLFB9REA8BFEX4YEYVNXKXVXXAJC5WQ652VFR76JE6CJD6QY68MNF2MBXN5BPVYFCQAT264T6ER46MHXBME45A4JQDPNXA77HPAE6QJLZX8HKS8BPC9U284XC3XX7SUKNDAXFU4SAS5X6DZH5DMC3549DKKMZ8YPC9HXVJDMDH7AYZEPY8UK9GBGPFJCPUUYXH3MZP2LYMNE6EA69PZX8GJKZF3HAWEF3JMYUCSFPJYR3QSE4AZQTNGQRHDK5C2GES5L3ZGM57E67ABS5QMA6MND5PR3W3E3WQF4KRQQLC7R5TV932BB6YHT5TUAXG4KMJQQZNB7PA2L7YZP4PHE3ABGY9P3VCZ53UABG4HXXPBESPURAHWBL8PBEFPMJ9QL585JKJ34JV93RX849Z78ZCV8BGRADT77N8X7A9PWN553H8LHGXTW49CSMN3JA7UE9NCYZQZ6P23L6ZZRMBPYM7WQBSAF8VC66XQR5S3W6Z4N76437K82GLVSBJHZS783YURXXUTGHKCGHN8S9GLUJ5JVRLSF9FEVV9YC7ENV8M8ETSKVPHSJXDMZXYG75MBXMGB82JYZWB6TM99X9ZV6LUJZKG42559AEE3H3P2VLVCZM8MPGNY926HUHWKZH2Z5XEW4XEN79N37R5TXFM3WFEW88K3UD3EBQPYH3GZLWJEWH8WJ7JGN5EBGECQ5XDE6R8AJBJGSXE85KK5H4TJMREXPVYCEDCBZV84SYRXQTKBP27WJZ3HDY5ZLS2QB96V97MDWU29DDHPEWKFM2NYK79M7NQ4N3QUTRRQEW34QTFHVN65KFQNN2RWTH6GJ5FYKHW7QER77SVYH62NJ7TTCUJZYUKP8VZ3AYE69H8P4PWL62
+
+Folio 26
+--------
+Parity-Coupled Permutation
+  Use pairwise output XORs to cancel the common parity, recover the bit permutation and mask, then invert the GF(2) map.
+  Answer: 8RVSFZKNKXXLAZEUDE4KK6W6CHKWMYGNB5QFM54YV56ZXBWF
+Twofold Inventory
+  Meet in the middle on the 36 objects, matching mass, flux and the five class counts.
+  Answer: M00,M02,M03,M05,M06,M07,M08,M10,M12,M14,M16,M20,M22,M30,M31,M32,M34
+
+Folio 27
+--------
+Sable Grammar: Fractured Dialects
+  Learn tense-dependent word order from consistent glosses, normalize noun role prefixes, and recover missing forms from the other role.
+  Answer: iron-one-marks-ember-one-future|cloud-one-hides-oak-many-future|stone-one-calls-oak-one-present|ember-one-hides-frost-many-future|ash-one-calls-thorn-one-past|cloud-one-trades-copper-one-past|ember-one-guards-moon-one-past|stone-many-marks-seed-many-future|wind-one-forges-copper-many-past|river-many-follows-iron-many-past|copper-one-opens-thorn-one-present|thorn-one-guards-ash-one-future|frost-many-calls-moss-many-past|stone-one-calls-oak-many-present|river-many-hides-moon-one-present|ember-one-opens-thorn-one-future|river-many-marks-ash-many-past|thorn-many-follows-river-one-future|thorn-many-guards-river-many-present|wind-many-opens-wolf-one-past|iron-one-hides-oak-one-present|salt-one-forges-cloud-many-future|wind-one-trades-moss-many-present|thorn-many-carries-glass-many-present|river-many-forges-seed-many-past|thorn-one-follows-cloud-many-present|thorn-many-sees-copper-many-past|frost-many-calls-copper-many-future|seed-many-marks-ash-one-future|moss-many-follows-river-many-present|stone-one-trades-glass-one-future|iron-one-forges-thorn-one-future
+Field of Mirrors
+  Identify the prime and affine tag mapping by consensus, recover symmetric polynomials, split them with a square root, and check corrupted points.
+  Answer: 65537,19982,50547|21176,1193,18103,57936,38440,35727,3187,47724,56163|63349,51846,38823,2320,50542,58694,30675,12192,51340|11247,25641,37517,40439,58942,59139,62047,63811
+
+Folio 28
+--------
+Exponent Ledger
+  Tabulate discrete logarithms of the calibration base, invert each odd exponent modulo 65536, and validate SHA-256.
+  Answer: UKJPYE74GZ5YAQ8G9LUVDS4TEFK3YKMS
+Mosaic of Salt: Damaged Tesserae
+  Rotate tiles in four ways, compare reversed edge sequences and dark borders, then search the constrained mural from its anchor.
+  Answer: QL78ESZX:3,QHPQQ7TD:0,GX36CP6M:2,FBFCJXMQ:1,7K44HV8X:2,X5NDL6Y9:0,VZACYACD:2,CUBYRN9W:0,MK9THQW2:1,L7P2NJRK:2,V7NMTNNX:0,K4Q8XNE6:0,7A2WWAQ2:0,4UTHWBMR:3,XLN34HZ7:1,SF8FEQPG:0,3KDXX6AS:1,BMG6H3SL:0,5VHQU7N2:0,G2C8F49C:3,RMRH92PG:2,YV5EEA3A:3,WC2KBKY5:0,VE59YKTN:3,LBSLRZFM:1,G45SQ8M7:1,DLFDLEH7:3,VBNM9K64:0,MYVCLPLU:3,VB2GXF3C:0,RZVGSM8F:1,5AWKNSVN:3,BBMSLYQE:0,YPGJSWLM:1,NFLDXKED:3,2K6PTVMK:2,CCN5JBHT:3,44X2PL3H:0,RDXFNR8Q:1,RUZE4Y6X:3,DVBTZZCL:1,5BBGUAQQ:0,F66572GF:2,EJTUYDU4:3,CCR562N5:1,MHUZ5U5C:0,3RRLLBGZ:3,JYR6GB7Y:3,SALYXCFH:2
+
+Folio 29
+--------
+Signed Road Register
+  Solve the minimum-false-edge difference constraints with an integer program and validate the station order hash.
+  Answer: 4T9WB,D4MJ9,VTMNZ,H62RM,H67MH,UMX67,AE6RU,TS5CE,CS4GB,MJB6A,78RWT,2FCJ6,Q3CFE,LB6AW,WMUET,UXDFW,PCBN6,DACXU,LDRY5,6JQSS,9GU3K,4XMS4,4YPQA,SZGZK
+Unwritten Parities
+  Substitute known cells into XOR equations and solve the remaining 63 bits by GF(2) elimination.
+  Answer: 0001101011110100101101100011101001001000010111101110001010111010010001111101001011011001011000011011110000111010001010101010010001000010000100011000100000101010101000111
+
+Folio 30
+--------
+Phase Mesh
+  Vote over two-hop paths from the anchored phase, then identify all differences inconsistent with the recovered phases.
+  Answer: 108,217,28,159,21,47,190,216,1,203,162,86,210,136,1,116,254,14,112,190,227,113,36,79,178,247,190,156,42,187,127,68,237,70,55,162,26,127,32,63,237,28,194,221,205,231,231,182,130,118,148,97,19,75,152|E0000,E0005,E0011,E0020,E0024,E0025,E0036,E0037,E0042,E0050,E0053,E0055,E0057,E0073,E0077,E0080,E0098,E0102,E0116,E0121,E0129,E0131,E0133,E0139,E0175,E0191,E0192,E0194,E0200,E0228,E0232,E0235,E0238,E0239,E0258,E0262,E0265,E0266,E0267,E0268,E0275,E0278,E0281,E0283,E0300,E0306,E0307,E0312,E0316,E0323,E0327,E0329,E0333,E0342,E0345,E0352,E0356,E0357,E0362,E0368,E0372,E0378,E0384,E0387,E0388,E0398,E0400,E0404,E0413,E0417,E0418,E0423,E0438,E0439,E0441,E0447,E0449,E0450,E0462,E0467,E0471,E0484,E0490,E0494,E0499,E0500,E0501,E0513,E0531,E0540,E0549,E0552,E0556,E0561,E0566,E0576,E0585,E0605,E0607,E0614,E0615,E0618,E0629,E0635,E0642,E0645,E0647,E0660,E0667,E0669,E0687,E0696,E0699,E0700,E0703,E0718,E0727,E0732,E0757,E0758,E0776,E0779,E0785,E0796,E0807,E0809,E0810,E0825,E0835,E0837,E0840,E0842,E0851,E0866,E0869,E0879,E0887,E0890,E0894,E0899,E0911,E0923,E0924,E0927,E0929,E0932,E0934,E0943,E0945,E0948,E0953,E0960,E0962,E0975,E0979,E0980,E0986,E0991,E1008,E1012,E1015,E1032,E1034,E1035,E1038,E1040,E1044,E1045,E1054,E1055,E1065,E1069,E1071,E1079,E1082,E1085,E1088,E1090,E1092,E1118,E1119,E1125,E1131,E1138,E1141,E1146,E1155,E1163,E1169,E1177,E1178,E1187,E1188,E1194,E1195,E1196,E1202,E1207,E1208,E1213,E1219,E1237,E1238,E1239,E1242,E1243,E1254,E1256,E1265,E1271,E1279,E1280,E1281,E1282,E1296,E1302,E1303,E1316,E1330,E1341,E1342,E1343,E1345,E1354,E1357,E1361,E1366,E1370,E1376,E1380,E1389,E1391,E1395,E1396,E1397,E1401,E1403,E1408,E1410,E1411,E1414,E1415,E1416,E1419,E1420,E1423,E1432,E1443,E1445,E1451,E1458,E1463,E1464,E1466,E1469,E1470,E1471,E1479,E1483,E1484
+Hidden Dendrite
+  Take the majority height for each leaf pair and merge clusters in ascending height order.
+  Answer: 11:L09,L23;24:L08,L15;29:L20,L29;44:L06,L30;55:L05,L10;70:L11,L22;85:L09,L17,L23;90:L11,L22,L25;105:L04,L27;115:L02,L26;129:L04,L24,L27;132:L08,L15,L18;142:L06,L28,L30;151:L07,L31;165:L08,L13,L15,L18;180:L12,L16;187:L12,L16,L19;192:L03,L14;195:L00,L06,L28,L30;198:L12,L16,L19,L21;206:L02,L03,L14,L26;216:L02,L03,L05,L10,L14,L26;221:L00,L06,L20,L28,L29,L30;233:L01,L11,L22,L25;247:L00,L06,L12,L16,L19,L20,L21,L28,L29,L30;258:L04,L08,L13,L15,L18,L24,L27;261:L00,L01,L06,L11,L12,L16,L19,L20,L21,L22,L25,L28,L29,L30;277:L00,L01,L04,L06,L08,L11,L12,L13,L15,L16,L18,L19,L20,L21,L22,L24,L25,L27,L28,L29,L30;288:L02,L03,L05,L09,L10,L14,L17,L23,L26;291:L00,L01,L02,L03,L04,L05,L06,L08,L09,L10,L11,L12,L13,L14,L15,L16,L17,L18,L19,L20,L21,L22,L23,L24,L25,L26,L27,L28,L29,L30;301:L00,L01,L02,L03,L04,L05,L06,L07,L08,L09,L10,L11,L12,L13,L14,L15,L16,L17,L18,L19,L20,L21,L22,L23,L24,L25,L26,L27,L28,L29,L30,L31
+
+Folio 31
+--------
+Feedback Cell
+  Fit the two modular state-update coefficients from probe states and reverse the input sequence.
+  Answer: 46461
+Feedback Alphabet
+  Search the multiplier and key period by modular consensus, recover the IV, and invert the feedback cipher.
+  Answer: 9XVDY4XAPKKE5FMALPMWVMCP8V644DKL
+
+Folio 32
+--------
+Circular Bloom: Repeated Islands
+  Normalize strand orientation and round read counts by nominal depth, traverse the resulting overlap graph, and check all paired bridges.
+  Answer: CGCGGTATATCTGTTGTCACTATGTTGAACCCAGGCGCGACGTCTAGAAAGTGATATCGCGATTCGTCTACTTGCCACCGTCCAAGAGCTATCGATAGAGTACCATGCACCCAGGAGGAAGTCTCAAAGGTTAGATCCCTTTCGCGTCACACTTCCATACAACACCCTTGCGGAGCGTCTCAACCGTCCAAGAGCTATCGATAGAGTACCATATTCGCCCCCAAGGCGCCGACAGAATGAAGGATCCGAAATGCCAGATGGTTTCAGTCGCTACATCACCTTCCTCAAACCGTCCAAGAGCTATCGATAGAGTACCATTGAGGAGTCAACAGTTACACGAGTTGGACATGCCGGACAAGCTTGTCCACTTTCATTACTGAACGTCAGTCAAAGGACCGTCCAAGAGCTATCGATAGAGTACCATGAACAGACACGCATCAGGCAGGCCCCTGAAGGTGCCGTACGCACTCCGTTAATTCTCCTTAGGGGTGCCTGGCTATACCGTCCAAGAGCTATCGATAGAGTACCATACTCGCTGCTAGCTCTTGCTCCTGAAAGAAACACGAACAAAAAACTTCGTAGTACGCCTTGCCGGTTACACTTTTTACCGTCCAAGAGCTATCGATAGAGTACCATGGTTCCAATACTCGCACCACGTCGGCCCGCTATCCGGGCGCTCTATGAGGCCAGTAAGACAATGCCGAATTCTGGGACCGTCCAAGAGCTATCGATAGAGTACCAT
+Affine Transport
+  Fit the odd byte multiplier and bias, invert the XOR feedback stream, and check SHA-256.
+  Answer: K57VCKVCBQFA2JDZYLUVAJCLDF35YEWLFZH2WTWD2W2OQ5TJ
+
+Folio 33
+--------
+Lane Permutation
+  Fit each lane's source position and XOR mask from calibration, reassemble the words, and check SHA-256.
+  Answer: WKRPCUDAS4HG2IAA73GDSXPJQYNO4LFWOIUFDR4Y4Z7WN77O
+Nonlinear Parity
+  Fit quadratic algebraic-normal-form bits by GF(2) consensus, build the full 256-byte inverse permutation, and verify CRC32.
+  Answer: CKDX3WFGTJJZ9MCV5NH8ZHCN3ZPMZL9PYXZC5XSMYK9NJHJF4L4XL4KXUV79TATBBJAN32ZRUCW25J2L|a0e0a8e8a4e4acec2064286c24602c68b0f1b8f9b4f5bcfd3075387d34713c7980c988c184cd8cc5014c094405480d4090d898d094dc9cd4115d195515591d51a2e3aaeba6e7aeef26632e6b22672a6fb6f6befeb2f2bafa32763a7e36723e7ac28aca82c68ece86470b4f03430f4b07d69fde97d29bda93531e5b16571a5f12a1e9a9e1a5edade525692d61216d2965b1f8b9f0b5fcbdf435783d70317c397489c881c08dcc85c40c490441084d004599d991d19ddd95d51c581450185c1054a3eaabe2a7eeafe6236e2b66276a2f62b7ffbff7b3fbbbf3377b3f73337f3b77cb8bc383cf8fc7874a0e42064e0a4602df9ed796db9ad3925e1b56135a1f5217
+
+Folio 34
+--------
+Sequence Alignment
+  Use suffix dynamic programming for edit cost and greedily select the lexicographically first optimal D/I/M operation.
+  Answer: 135|DMMMMMMMMDMMMDMDMMMMMMMDMMMMMMMMMDMMMIMMMDMMDMMMMMMDMMMMMMMDMMMMMMMMMMDIIIMMMMIMMMMMMIMMMMMMMMMMMMMM
+Numbered Shares
+  Recover each evaluation index from the two position fields, then interpolate the degree-11 polynomial with error correction.
+  Answer: 27419,28285,41494,50648,56299,38350,1404,1601,16808,54702,71,47042
+
+Folio 35
+--------
+Ghost Instrument: Coupled Sensors
+  Fit the feature permutation and quantized gain/bias, then find the bounded model that matches both A and B bad counts.
+  Answer: -7,16,-24,-18,-1,2,-3,-19,27|0,5,4,1,2,3,7,6|3,-26|A000,A001,A002,A005,A007,A011,A013,A014,A016,A017,A020,A021,A022,A023,A024,A029,A030,A033,A035,A037,A038,A039,A043,A046,A047,B008,B009,B012,B014,B016,B017,B022,B031,B032,B033,B034,B035,B042,B045,B046,B047,B049,B050,B052,B053,B056,B057,B059,B065,B066,B071,B074,B081,B086,B090,B091,B093,B094,B103,B104,B106,B108
+Sheared Codebook
+  Infer the Hamming serializer permutation and polarity, reorder tagged planes, correct each syndrome, and validate CRC32.
+  Answer: S9W3LSKTDD97PCZQQ6EEZD6TMKRFN2XPUQ48GH9KFVVLAHZDAYWWPQZGPA7MJD735FV2NY6GV5GB2BGT8QFTLXTM742XTBVXW6BJWNDRRLW6RMRGYBJ2K4QW|0,4,3,1,5,2,6|1100101
+
+Folio 36
+--------
+Rotated Bit Bus
+  Match each output bit to its input bit and polarity by consensus, invert the permutation, and unpack little-endian bytes.
+  Answer: ZTGWM8AQHS5N22K3KHNG4CMTPKTUFX4Z
+Latent Channel
+  Run minimum-cost dynamic programming over hidden states, carrying lexicographic path ties.
+  Answer: 752|BHCCCDDDHADECDGCCDDEHABCDDDGHCDADDGBCCDEHCDADDECDGCCDDDDDEDGADDDDDHBCDDDDEADDEADDDDEADEABCDDDDDDEABCDDABCDDDDDDECDGCEABCDDDDDGCDDCDDDDDDHADDDDDDDECDDDDDGHBCDADDGGBHBCDDEADDDDECEADH
+
+Folio 37
+--------
+Causal Order
+  Enumerate each group's positions satisfying its two moments, then search disjoint assignments under precedence and CRC constraints.
+  Answer: RNUT4DMS,Y9LXA5TT,ALVCJW8V,HSVUFRFQ,JEVZ7ELR,EW8SWAY6,J4HUEFLV,2MWM3J5G,2KKPZD9V,UM3RRG22,9R72Q3WN,PDRA4HH4,K9VWCJRD,U3ZF8NTA,S4R8PPJG,ZK5PUXQS,9LENJFLD,U4RVLEGS,MD3HE3CA,HV2CP7PP,TJRW947Y,QS2FLQU8,GV6AX4ZU,NS8RJALF
+Mixed Radix
+  Convert probe integers to mixed-radix digits, infer the export permutation, and reconstruct the target integer.
+  Answer: 396487477801
+
+Folio 38
+--------
+Residue Mirror
+  Solve each quadratic for its two roots, select the one satisfying both tags, and combine residues with CRT.
+  Answer: 13513354702441854245123721641074
+Two Half-Rounds
+  Recover both nibble lookup tables from the probes and reverse the two XOR rounds.
+  Answer: UBS77NMDSGZKCJEEQLLJUDLFU6NH7TTU
+
+Folio 39
+--------
+Reordered Alphabet
+  Infer the permuted Base32 alphabet from examples, retain CRC-valid records, reorder and decode, and check SHA-256.
+  Answer: 37XHSWVM6CIPK3RH4SNMKZ7IVQATUTYR6T6OTXMHU27CCBIL
+Sparse Quadratic Instrument
+  Fit the quadratic feature model on clean subsets, require eight nonzero cross terms, and verify the recovered coefficient hash.
+  Answer: 125,243,158,197,208,145,14,56,0,0,0,134,14,0,167,0,0,0,0,0,15,0,219,168,205,0,0,90,0
+
+Folio 40
+--------
+Scarred Inscription
+  Enumerate one insertion/deletion and one substitution from a copy, select the CRC-valid original, and check edit distance to every copy.
+  Answer: FXHSK5WDCWZUYE7Y6ZRG4KZBGMP7F68GT9NLFNVNXXD6EN4YJA36YKPEM3WRZV5C247KRW5BLXNWZSFLLABNZ95KSPCZTDU8XLSRTXDVR9K4FQVBUC9E64YW7XSAP4JPF8XW5MRRBEX8SVAJFN45SPQFXDYDLD9H2EW4YCZ6FV2M4XS6QWED4YUK86F2GPDHJMYFZ2J6UWPSZ9QPJSUMYUEPGVNDT6MCT9S5SPH3EVBWVQJJZU38DGW7Z638G3VM6MDY68A4EF3SYVXWZ269
+Cipher Cages
+  Solve the Latin-grid and cage-sum constraints as a binary integer program with the supplied givens.
+  Answer: 2876543153274816378416257461258312386754651372484152836786453172
+
+Folio 41
+--------
+Drifted Public Clocks
+  Fit integer quadratics to tie-point triples by consensus, then invert the quadratic for each target local tick.
+  Answer: 42007,21873,27905,28383,42612,13673,7240,53327,47078
+Mutual Preference
+  Enumerate bijections, reject blocking pairs, and minimize cost with lexicographic ties.
+  Answer: 1842|0,6,1,8,4,2,5,3,7
+
+Folio 42
+--------
+Postfix Scriptorium
+  Enumerate operator semantics, evaluate postfix expressions with a stack, and select the mapping matching calibration and CRC32.
+  Answer: T74Z3VX9PXZN6P9PMNRF557WCYVKY3CFRPKGCT846HH6ZMBGQS49XZ8RC57F|ez:MIX,ko:ROL,mi:ADD,ra:SUB,su:XOR,ve:MUL
+Coupled Placement
+  Use assignment branch-and-bound with a Gilmore–Lawler-style lower bound for the remaining pair interactions.
+  Answer: 5,4,7,2,3,6,8,1,9,10,0|7026
+
+Folio 43
+--------
+Extension Field Bus
+  Fit affine rows over GF(256) using polynomial-basis multiplication modulo 0x11b, then invert the map.
+  Answer: HTYD4HD8Y6VABK7YYJSSK3J5BV5RG2YQ49AKKV5M92C44R7B
+Broken Telegraph: Lost Codebook
+  Enumerate missing canonical Huffman lengths and two burst locations, undo lane interleaving, and validate the plaintext CRC32.
+  Answer: DHGW4M6GYMASURBHM9KQ6Q9KE5AA7T8RDUP3BAGKN2X5M3T3F9Y3ZQHE6S454FQWHF6G5UGK2RM2PMHESAR9QD|49:4,253:2|A:5,B:7,M:4,T:6
+
+Folio 44
+--------
+Serial Operators
+  Fit each affine bijection from its probes and invert the operations in reverse program order.
+  Answer: 32570
+Projective Alphabet
+  Fit a homogeneous fractional-linear map over the field using projective points, then invert it and check SHA-256.
+  Answer: QZNPNWQYNZZFKNQMFHN9BL6K5LGJ7DKV
+
+Folio 45
+--------
+Fragmented Seating
+  Backtrack over distinct slots while enforcing distance, order, parity and minimum-gap constraints.
+  Answer: 4PVYEP,7JYPXN,H6QH9X,MRG7P7,HPQ4V2,BQPPFG,7ZKZVS,HRDJQU,JB9S2D,WVZT3N
+Fracture Plane
+  Use interval dynamic programming for minimum-weight polygon triangulation, retaining sorted diagonals for ties.
+  Answer: 38997|0-47,1-47,2-47,3-47,4-46,4-47,5-7,5-8,5-25,5-46,8-25,9-25,10-25,11-22,11-25,12-22,13-15,13-19,13-22,15-18,15-19,16-18,19-21,19-22,22-25,23-25,25-27,25-28,25-46,28-30,28-46,30-36,30-37,30-44,30-46,31-34,31-35,31-36,32-34,37-39,37-44,39-44,40-42,40-43,40-44,44-46,47-55,48-51,48-52,48-53,48-54,48-55,49-51
+
+Folio 46
+--------
+Quiet Carrier: Overlapping Frames
+  Infer chip timing from the pilot, correlate sync templates, despread candidate frames, deinterleave Hamming words, and check CRC32.
+  Answer: FEM33NUXP9MGSVQMS86266H85MJW2C77
+Fractional Press
+  Decode the arithmetic-coded tag by exact integer interval subdivision and check CRC32.
+  Answer: FX62CLD776BC7TAYF4YHH5EL4Q35UYUQKCDZVN8MYVMZHGMA937F9QRBRKLYHDHRG4V2Y9UPWQ2CYDMKPMX5QAM648WLJUCP
+
+Folio 47
+--------
+Root Register
+  Evaluate the degree-nine polynomial over the entire prime field, collect its roots, and check SHA-256.
+  Answer: 8579,53818,80061,301934,547262,621035,675319,885217,989220
+Sealed Cargo
+  Enumerate feasible container subsets and use memoized exact partitioning to minimize count and then the lexicographic vector.
+  Answer: 6|0;1,4,5,13;2,3,12;6,9,11;7,8;10,14
+
+Folio 48
+--------
+State Bus
+  Invert the per-state output bijection and follow the recovered state transitions.
+  Answer: 0321013113022231003220320132122113023330111103322323103002033002213310320211230023331
+Locked Circuit: Clockwork Labyrinth
+  Run shortest-path search over position, collected keys, opened doors, switches and time modulo five, with lexicographic path ties.
+  Answer: 122|LRRRRRRRURRUDLLDDDRRRURRUUDDDDDLDDDDDLLLULLDDLDLRURRDRDRRRRUURURURUDLLLLLULULULLLLLLLLRRRRDDLLDL
+
+Folio 49
+--------
+Affine Transport
+  Fit the odd byte multiplier and bias, invert the XOR feedback stream, and check SHA-256.
+  Answer: E3CJCJS5RU4M2FX4DOFJXK5VT7Z4VRUTIXN673CH24HRXEJ3
+Drifted Public Clocks
+  Fit integer quadratics to tie-point triples by consensus, then invert the quadratic for each target local tick.
+  Answer: 11573,79940,37045,10165,64005,3218,53438,39953,75635
+
+Folio 50
+--------
+Sheared Codebook
+  Infer the Hamming serializer permutation and polarity, reorder tagged planes, correct each syndrome, and validate CRC32.
+  Answer: RVQKHX476KRHLN9KF2R5G9JYW8322Q9T8JSJ9ZYFFT825CVW8ZY59EJWCL26ZZV7GP3YB2H39J83TZ4VZ3ZVGLMNYH6XRDWALMA32DD9PTFDDTCNR8E4RE3H|3,2,6,4,0,1,5|1000111
+Orphan Recurrence
+  Find the common order-nine recurrence with Berlekamp–Massey and run it backward from the trusted terminal samples.
+  Answer: 229,36,48,74,29,88,202,58,46
+
+Folio 51
+--------
+Matching Vault
+  Fit signed axis permutations and offsets on calibration, then match records on four of five channels.
+  Answer: 29APBSY:ZC48RLV,2SAXJNH:4GNKXSX,3S7C4XJ:PK3KAKE,4DCED6F:G5BQDKS,4UQS4B5:DJMQ4LF,52PD9P6:D2C8HFP,8D5YXLP:3PJR8PF,AQMPLTR:SBZLF4L,AU8MFTE:NB7X54Y,BBQS8YU:C62MQFE,CSSG96H:ZKRDE5S,D3LXZFT:UZ46U59,DV8AG2L:XZB9D5N,FDSKWCY:BBB7NSH,FGZN3TR:QCKFQDA,JS5YLMS:WFV4XR9,PHTJ5AT:PTCTVW4,RD5W4Q9:W64KZE6,UWMD84X:BMGD36H,VHH4JCQ:5XL3MXZ,WAU826E:QF8SJY2,XHWYPEU:UTZ5JV5,ZAMKMHV:S6Q3VU2
+Serial Operators
+  Fit each affine bijection from its probes and invert the operations in reverse program order.
+  Answer: 10505
+
+Folio 52
+--------
+Sequence Alignment
+  Use suffix dynamic programming for edit cost and greedily select the lexicographically first optimal D/I/M operation.
+  Answer: 135|MMMMMMMDMIMMMMMMMMMMIMMMMMMMDMMMDMIMMMMMMIMMMMMMMMDDMMMMDMMMDMMMMMMMMDMMMIMMMMMMMMMMMMMMMMIMMDMIMMMMM
+Residue Mirror
+  Solve each quadratic for its two roots, select the one satisfying both tags, and combine residues with CRT.
+  Answer: 35233586490673996622856806455661
+
+Folio 53
+--------
+Packed Oracle
+  Infer the three packed-field positions and XOR masks from fixtures, unpack the instructions, then use the clockwork VM reconstruction.
+  Answer: aa933a334340082d54aa94d710c30c78|2,0,1|239,167,220|6,0,9,13,8,14,5,12,4,2,1,3,10,7,11,15|16:MIX,54:XOR,91:ROL,95:SWAP,109:ADD,171:MUL,172:XORMIX
+Extension Field Bus
+  Fit affine rows over GF(256) using polynomial-basis multiplication modulo 0x11b, then invert the map.
+  Answer: YJK3SEJ2DNRVRPBCY2DXWXDBWYNC8JKMNNPZV3JJ8T8DL7YX
+
+Folio 54
+--------
+Mosaic of Salt: Damaged Tesserae
+  Rotate tiles in four ways, compare reversed edge sequences and dark borders, then search the constrained mural from its anchor.
+  Answer: L8BGQSL3:3,5VFFHCTV:3,VWMNRK5U:3,ZCN2F6SA:1,NDFH9LW7:1,LBYU3M26:0,8ZZAY3GX:2,ZHDH3XXF:3,L7QWJELP:3,6HWXFBRA:3,6SH52ADV:3,BDCZ6DKK:2,WXDTEQ6R:2,KWPSPF8M:3,PJVRN4ND:3,LZKNNV6F:1,LWPXELGV:0,WX24JYN2:3,WV4GC6EM:1,9LY7Y8ZB:1,R8PS6EQD:0,9PYYEW7U:1,APHMMUJU:3,E4CBFPYP:2,LCGJH5N3:0,C42RPJPL:0,R3C26BBR:3,287KU2BS:1,53W8ZSGM:0,FZ3MPQRF:0,VRUKLFAD:1,5SDZ6GZP:1,BUAEEKQW:2,ZBCQ2J2Z:0,C9KPPNL7:1,7MJMNNE9:2,MW3JWM5N:3,4PKMDQ95:2,WKN2RBTS:0,WA698YU2:0,UF4W89U4:1,AN3X5RNX:1,CJQL38LB:2,RBTDBYT7:1,5RPNCG4S:2,973UPRW4:3,DVLZEMPX:2,HV56GWZ3:2,4VTAEV2X:2
+Stripe Morgue
+  Group shards by tag, recover each column with polynomial error correction, and validate the chunk CRCs.
+  Answer: PAQS9F3WGB73ZZ5M8WCZ22DGZZB364AMUFV5DC6845YCWB4DC76H9E7NRE5TCXA9QUUBC8PWPWCJSM7FYRZWRXS8CZ5RM95DQW9ADQ39F4CR6DQUXKAGQVLGV6U5YCNRUNEGHZPHAZ3A3NTP623DGGGLPXSTTMG5CCQQVMQXVEW6NXSG7E8DB6KUEPF59CKJ735KU87GQ2N5R28V22V2MM3RR7PXBU8D2EKB7H3NXELTV23XS75UUUJF57HDN5ZSCJHNLSN8L49GCXHWNUKPPUY9VLQFQ6AKEV9PRXPV99KEPMXW2NV8BTEA83CA7HCB86JGGLU6XCSDY4CPYCASG5TPH3BTAPY7HFF5349DTY4R6M98M6AM6GAFPKWJK4GEVUFQHAS25HTGNJDRDGUZ4QEMTCG5BRRAKUSPBGQLPHHCLYR8MX5429A5QYZZYJZVRJLMWVT36R545NDDN586M4N5X86KUGD6CTQE9SNEMVUP9TK3Z6T8588U6J9Q3775LUF6DJL78RX2GTU35JCBMNXRS8QNEDEUCTFXXXFPHGG8ZXZ7J5SJDV4JBBZVUL485YQ4N3VPRVQVNXG2TWYJKU4L7B75UPK9QTNHJJ4M4XBS3TZ3JHUC6ZBDSVXA4C59FCMJYJUTH7S4BTXLERMD7ELSQ56TBN2ACY6SHSHMHUCTX65C6C9J3B78865X9MA47XYQJNVYZN36ADK6PSMWPNP6T3FVLFNKVM3U6VKQNW2TDKHFR69YNU6RDXRRPVN56XX6XD8GNWDGAL6T32Y5RP3E94225NY9E7UD5HDJUC95QEY9MYNEW79SFWBH9DLVR7B4KETYNQCANF4RC6NC9KDMSX5PYC8673SEZQDW6GAM6KXF6TUDGAPHC9HFSQKP2JB5F4CWK5Y27LK24XLDR9SMUDG2GF5G4Y84LZG24DYQTM9PJSDTRH433QXMDM245RWHGJWMECCNUHJ5RYL7LSKYUXEF47TDB3KV6URAE7FK3PZRQHMKJ6C556D5XL2KVY86HB8WFK625SJZ28MS8ZCHB62S9SU5RAHN7KZAN8DYJDBCWH6VFHDQ5NQD3BLG6QSFADECAEF4RAWMJV64TSGFY2XW3WBZ|28Q5F5ZYT,3AGXD9G7B,4AENH297G,4RDMYBN2V,6N8YVKPBT,82T9FFXRT,8UJUR77SB,C7VVU4DKZ,D4RM8FBXL,HJABTDVTB,PBHEDQMWA,QGEE3EJWK,TKPQA6XJU,WTXDE4A6A,Y6VKLMKSW,ZUE7ND8BZ
+
+COMPLETE SOLVER SOURCE
+----------------------
+Save the following section as obsidian_solver.py.
+
+"""Offline solver for the supplied Obsidian Lattice handout."""
+import base64
+import hashlib
+import itertools
+import json
+import math
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+P = 65539
+ROOT = Path(__file__).resolve().parent
+
+
+def affine(points, p):
+    counts = {}
+    for (x, y), (z, w) in itertools.combinations(points, 2):
+        if math.gcd(z-x, p) != 1:
+            continue
+        a = (w-y)*pow((z-x) % p, -1, p) % p
+        if a:
+            b = (y-a*x) % p
+            counts[a, b] = sum((a*u+b) % p == v for u, v in points)
+    return max(counts, key=counts.get)
+
+
+def linear(rows, n, p=None):
+    if p is None:
+        p = P
+    a = [[v % p for v in row] for row in rows]
+    pivots = []
+    k = 0
+    for j in range(n):
+        t = next((i for i in range(k, len(a)) if a[i][j]), None)
+        if t is None:
+            continue
+        a[k], a[t] = a[t], a[k]
+        inv = pow(a[k][j], -1, p)
+        a[k] = [v*inv % p for v in a[k]]
+        for i in range(len(a)):
+            if i != k and a[i][j]:
+                v = a[i][j]
+                a[i] = [(u-v*w) % p for u, w in zip(a[i], a[k])]
+        pivots.append(j)
+        k += 1
+        if k == len(a):
+            break
+    if any(not any(r[:n]) and r[n] for r in a) or len(pivots) != n:
+        return None
+    out = [0]*n
+    for i, j in enumerate(pivots):
+        out[j] = a[i][n]
+    return out
+
+
+def trim(a):
+    a = [v % P for v in a]
+    while a and not a[-1]:
+        a.pop()
+    return a
+
+
+def add(a, b, sign=1):
+    return trim([(a[i] if i < len(a) else 0) +
+                 sign*(b[i] if i < len(b) else 0)
+                 for i in range(max(len(a), len(b)))])
+
+
+def mul(a, b):
+    if not a or not b:
+        return []
+    c = [0]*(len(a)+len(b)-1)
+    for i, v in enumerate(a):
+        for j, w in enumerate(b):
+            c[i+j] = (c[i+j]+v*w) % P
+    return trim(c)
+
+
+def div(a, b):
+    a, b = trim(a), trim(b)
+    q = [0]*max(0, len(a)-len(b)+1)
+    while len(a) >= len(b):
+        i = len(a)-len(b)
+        v = a[-1]*pow(b[-1], -1, P) % P
+        q[i] = v
+        for j, w in enumerate(b):
+            a[i+j] = (a[i+j]-v*w) % P
+        a = trim(a)
+    return trim(q), a
+
+
+def ev(c, x):
+    v = 0
+    for a in reversed(c):
+        v = (v*x+a) % P
+    return v
+
+
+def recover(pts, degree):
+    for e in range((len(pts)-degree-1)//2+1):
+        n = degree+e+1
+        rows = []
+        for x, y in pts:
+            powers = [pow(x, j, P) for j in range(max(n, e+1))]
+            rows.append(powers[:n]+[-y*powers[j] % P for j in range(e)]
+                        + [y*powers[e] % P])
+        sol = linear(rows, n+e)
+        if sol is None:
+            continue
+        q, r = div(sol[:n], sol[n:]+[1])
+        if not r and len(q) <= degree+1 and sum(ev(q,x)!=y for x,y in pts) <= e:
+            return q
+    raise ValueError("No polynomial within the decoding bound")
+
+
+def modsqrt(a, p):
+    if a == 0:
+        return 0
+    if p % 4 == 3:
+        return pow(a,(p+1)//4,p)
+    q, s = p-1, 0
+    while q % 2 == 0:
+        q //= 2
+        s += 1
+    z = 2
+    while pow(z,(p-1)//2,p) != p-1:
+        z += 1
+    c, x, t, m = pow(z,q,p), pow(a,(q+1)//2,p), pow(a,q,p), s
+    while t != 1:
+        i, v = 0, t
+        while v != 1 and i < m:
+            v = v*v % p
+            i += 1
+        if i == m:
+            raise ValueError("Not a quadratic residue")
+        b = pow(c,1 << (m-i-1),p)
+        x, t, c, m = x*b % p, t*b*b % p, b*b % p, i
+    return x
+
+
+def sqrtpoly(a):
+    a = trim(a)
+    if not a:
+        return []
+    assert (len(a)-1) % 2 == 0
+    n = (len(a)-1)//2
+    lead = modsqrt(a[-1], P)
+    assert lead*lead % P == a[-1]
+    b = [0]*(n+1)
+    b[n] = lead
+    for k in range(n-1, -1, -1):
+        known = sum(b[i]*b[n+k-i] for i in range(k+1,n+1)
+                    if 0 <= n+k-i <= n) % P
+        b[k] = (a[n+k]-known)*pow(2*lead, -1, P) % P
+    assert mul(b,b) == a
+    return b
+
+
+def dispatch(data):
+    differences = [a*b+c-e for a,b,c,e in data["bench"]]
+    candidates = {}
+    for v in differences:
+        for p in range(65000, 66000):
+            if v % p == 0:
+                candidates[p] = sum(w % p == 0 for w in differences)
+    p = max(candidates, key=candidates.get)
+    assert p == P
+    polys = []
+    for stream in data["streams"]:
+        cal = stream["calibration"]
+        a,b = affine([(r[0],r[1]) for r in cal], P)
+        c,d = affine([(r[2],r[3]) for r in cal], P)
+        rows = [((t-b)*pow(a,-1,P) % P, (u-d)*pow(c,-1,P) % P,
+                 (v-d)*pow(c,-1,P) % P) for t,u,v in stream["samples"]]
+        s = recover([(x,u) for x,u,v in rows], data["degree"])
+        q = recover([(x,v) for x,u,v in rows], 2*data["degree"])
+        h = sqrtpoly(add(mul(s,s), [4*v % P for v in q], -1))
+        polys += [[v*pow(2,-1,P) % P for v in add(s,h)],
+                  [v*pow(2,-1,P) % P for v in add(s,h,-1)]]
+    # Square-root signs and stream order are not specified. Validate the packing CRC.
+    for order in itertools.permutations(range(len(polys))):
+        chunks = [polys[i]+[0]*(10-len(polys[i])) for i in order]
+        raw = b"".join(struct.pack(">H", v) for chunk in chunks for v in chunk)
+        n = int.from_bytes(raw[:2], "big")
+        if n <= len(raw)-6 and zlib.crc32(raw[2:2+n]) == int.from_bytes(raw[2+n:6+n], "big"):
+            return raw[2:2+n].decode("ascii")
+    raise ValueError("Dispatch CRC failed")
+
+
+def objects(cryptogram):
+    return {o["name"]: o.get("json", o.get("base64")) for o in cryptogram["observations"]}
+
+
+def differential(c):
+    obs = objects(c)
+    card = obs["card.json"]
+    frames = {}
+    for name, encoded in obs.items():
+        if not name.startswith("blocks/"):
+            continue
+        raw = base64.b64decode(encoded)
+        if len(raw) < 12:
+            continue
+        seq, parent, length, crc = struct.unpack(">HIHI", raw[:12])
+        if len(raw) != 12+length:
+            continue
+        prev = 0
+        plain = bytearray()
+        for v in raw[12:]:
+            prev = v ^ prev ^ ((parent ^ (seq*41)) & 255)
+            plain.append(prev)
+        if zlib.crc32(plain) == crc:
+            frames.setdefault((seq,parent), set()).add((crc,bytes(plain)))
+    parent = 0
+    seq = 0
+    out = bytearray()
+    while len(out) < card["size"]:
+        choices = frames.get((seq,parent), set())
+        assert len(choices) == 1, (seq, choices)
+        parent, plain = next(iter(choices))
+        out.extend(plain)
+        seq += 1
+    assert len(out) == card["size"] and parent == card["terminal_crc"]
+    assert hashlib.sha256(out).hexdigest() == card["archive_sha256"]
+    return out[256:304].decode("ascii")
+
+
+def crt(items):
+    x, m = 0, 1
+    for r, p in items:
+        g = math.gcd(m, p)
+        if (r-x) % g:
+            return None, None
+        q = p//g
+        t = ((r-x)//g * pow(m//g, -1, q)) % q if q > 1 else 0
+        x += m*t
+        m *= q
+        x %= m
+    return x, m
+
+
+def residue(c):
+    obs = objects(c)
+    cap = obs["captures.json"]
+    cal = obs["channel-calibration.json"]["channels"]
+    captures = {r["channel"]:r["captured"] for r in cap["records"]}
+    rows = []
+    for ch in cal:
+        p = ch["modulus"]
+        a,b = affine(ch["test_vectors"], p)
+        rows.append((ch["channel"], (captures[ch["channel"]]-b)*pow(a,-1,p) % p, p))
+    for subset in itertools.combinations(rows, len(rows)-cap["faults"]):
+        x,m = crt([(r,p) for _,r,p in subset])
+        if x is None or x >= 1 << cap["bit_limit"]:
+            continue
+        if hashlib.sha256(x.to_bytes(19,"big")).hexdigest() == cap["sha256"]:
+            bad = sorted(name for name,r,p in rows if x % p != r)
+            assert len(bad) == cap["faults"]
+            return str(x)+"|"+",".join(bad)
+    raise ValueError("No verified residue")
+
+
+def state_bus(c):
+    o = objects(c)["observations.json"]
+    table = {(s,out): (inp,nxt) for s,inp,out,nxt in o["probes"]}
+    state = 0
+    answer = ""
+    for out in o["target"]:
+        inp,state = table[state,out]
+        answer += str(inp)
+    assert hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]
+    return answer
+
+
+def network(c):
+    import random
+    import numpy as np
+    o = objects(c)["network.json"]
+    nodes = o["nodes"]
+    n = len(nodes)
+    cal = o["label_calibration"]
+    # Each exported slot matches its canonical column in all but two rows.
+    perm = [max(range(n), key=lambda j: sum(a[j] == b[i] for a,b in cal))
+            for i in range(n)]
+    assert len(set(perm)) == n
+    probes = o["probe_tests"]
+    X = np.array([r["probe"] for r in probes], dtype=np.int64) % P
+    Y = np.array([r["measured"] for r in probes], dtype=np.int64) % P
+    rng = random.Random(42)
+    adj = [None]*n
+    limit = o["max_corrupt_per_channel"]
+    for attempt in range(2000):
+        if all(v is not None for v in adj):
+            break
+        ix = rng.sample(range(len(X)), n)
+        aug = np.concatenate((X[ix].copy(), Y[ix].copy()), axis=1) % P
+        for j in range(n):
+            t = next((k for k in range(j,n) if aug[k,j]), None)
+            if t is None:
+                break
+            aug[[j,t]] = aug[[t,j]]
+            aug[j] = aug[j]*pow(int(aug[j,j]),-1,P) % P
+            factors = aug[:,j].copy()
+            factors[j] = 0
+            aug = (aug-factors[:,None]*aug[j][None,:]) % P
+        else:
+            coeff = aug[:,n:]
+            for slot in range(n):
+                if adj[slot] is not None:
+                    continue
+                v = coeff[:,slot]
+                if np.all((v == 0) | (v == 1)) and not v[perm[slot]] and \
+                   np.count_nonzero((X@v-Y[:,slot]) % P) <= limit:
+                    adj[slot] = v.tolist()
+    assert all(v is not None for v in adj)
+    matrix = [None]*n
+    for slot, idx in enumerate(perm):
+        matrix[idx] = adj[slot]
+    assert all(matrix[i][j] == matrix[j][i] for i in range(n) for j in range(n))
+    edges = [nodes[i]+">"+nodes[j] for i in range(n) for j in range(i+1,n) if matrix[i][j]]
+    return ",".join(edges)+"|"+",".join(map(str,perm))
+
+
+def split_codeword(c):
+    global P
+    o = objects(c)["observations.json"]
+    old, P = P, o["p"]
+    try:
+        pts = [(x, (y-pow(x,9,P)) % P) for x,y in o["observations"]]
+        poly = recover(pts, 8)+[0]*9
+        poly = poly[:9]+[1]
+        roots = [x for x in range(P) if ev(poly,x) == 0]
+        assert len(roots) == 9
+        answer = ",".join(map(str,roots))
+        assert hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]
+        return answer
+    finally:
+        P = old
+
+
+def adjacent_powers(c):
+    o = objects(c)["observations.json"]
+    step = {b:d for a,b,d in o["probes"]}
+    inverse = {v:k for k,v in step.items()}
+    answer = ",".join(str(inverse[v]) for v in o["target"])
+    assert hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]
+    return answer
+
+
+def pendulum(c):
+    import numpy as np
+    o = objects(c)["sensor.json"]
+    lo, hi = o["initial_x_bounds"]
+    vl, vh = o["initial_v_bounds"]
+    x0, v0 = np.meshgrid(np.arange(lo,hi+1,dtype=np.int64),
+                         np.arange(vl,vh+1,dtype=np.int64), indexing="ij")
+    x0, v0 = x0.ravel(), v0.ravel()
+    reads = o["readings"]
+    for d in range(o["divisors"][0], o["divisors"][1]+1):
+        x, v = x0.copy(), v0.copy()
+        for impulse in o["impulses"]:
+            v += impulse-x//d
+            x += v
+        ids = np.flatnonzero((x == o["final_position"]) &
+                             (v >= o["final_velocity_bounds"][0]) &
+                             (v <= o["final_velocity_bounds"][1]))
+        for j in ids:
+            xx, vv = int(x0[j]), int(v0[j])
+            a, b = xx, vv
+            positions = []
+            for impulse in o["impulses"]:
+                vv += impulse-xx//d
+                xx += vv
+                positions.append(xx)
+            for k in range(o["clock_shifts"][0],o["clock_shifts"][1]+1):
+                if any(not 0 <= r["tick"]+k < len(positions) for r in reads):
+                    continue
+                for gain in o["gain_options"]:
+                    from collections import Counter
+                    biases = Counter(r["sensor"]-gain*positions[r["tick"]+k] for r in reads)
+                    bias, count = biases.most_common(1)[0]
+                    if count == len(reads)-o["corrupt_count"] and o["bias_bounds"][0] <= bias <= o["bias_bounds"][1]:
+                        bad = sorted(r["tick"] for r in reads
+                                     if r["sensor"] != gain*positions[r["tick"]+k]+bias)
+                        return f"{a},{b},{d},{vv},{k},{gain},{bias}|"+",".join(map(str,bad))
+    raise ValueError("No pendulum solution")
+
+
+def stripe(c):
+    global P
+    obs = objects(c)
+    card = obs["rack-card.json"]
+    old, P = P, card["field"]
+    try:
+        groups = {}
+        for name, encoded in obs.items():
+            if not name.startswith("shards/"):
+                continue
+            raw = base64.b64decode(encoded)
+            tag = raw[:10]
+            x = raw[10]
+            vals = list(struct.unpack(">20H",raw[11:]))
+            groups.setdefault(tag,[]).append((name[7:-4],x,vals))
+        chunks, bad = {}, []
+        for rows in groups.values():
+            first = recover([(x,v[0]) for _,x,v in rows],card["degree"])
+            good = [(name,x,v) for name,x,v in rows if ev(first,x) == v[0]]
+            bad += [name for name,x,v in rows if ev(first,x) != v[0]]
+            good = good[:card["degree"]+1]
+            columns = []
+            for col in range(card["value_columns"]):
+                co = linear([[pow(x,j,P) for j in range(card["degree"]+1)]+[v[col]]
+                             for _,x,v in good],card["degree"]+1)
+                assert co is not None
+                columns.append(co)
+            raw = bytes(columns[col][row] for row in range(card["degree"]+1)
+                        for col in range(card["value_columns"]))
+            found = False
+            for width in (1,2,4):
+                idx = int.from_bytes(raw[:width],"big")
+                size = raw[width]
+                end = width+1+size
+                if end+4 <= len(raw) and zlib.crc32(raw[:end]) == int.from_bytes(raw[end:end+4],"big"):
+                    chunks[idx] = raw[width+1:end].decode("ascii")
+                    found = True
+                    break
+            assert found
+        assert len(bad) == len(groups)*card["corrupt_per_group"]
+        return "".join(chunks[i] for i in sorted(chunks))+"|"+",".join(sorted(bad))
+    finally:
+        P = old
+
+
+def bitplanes(c):
+    o = objects(c)
+    card = o["card.json"]
+    perm, polarity = [], []
+    for j in range(8):
+        score, i, flip = max((sum((((x>>i)&1)^f) == ((y>>j)&1)
+                                  for x,y in card["samples"]),i,f)
+                              for i in range(8) for f in range(2))
+        perm.append(i)
+        polarity.append(flip)
+    assert len(set(perm)) == 8
+    planes = []
+    for j in range(8):
+        raw = base64.b64decode(o[f"planes/{j}.rle"])
+        bits = []
+        for pos in range(0,len(raw),5):
+            bit = raw[pos]
+            count = int.from_bytes(raw[pos+1:pos+5],"little")
+            bits.extend([bit]*count)
+        assert len(bits) == card["size"]
+        planes.append(bits)
+    for reverse in (False,True):
+        out = bytes(sum((planes[7-j if reverse else j][k]^polarity[j]) << perm[j]
+                        for j in range(8)) for k in range(card["size"]))
+        if hashlib.sha256(out).hexdigest() == card["archive_sha256"]:
+            return out[256:304].decode("ascii")
+    raise ValueError("Bitplane digest mismatch")
+
+
+def loom(c):
+    o = objects(c)["loom.json"]
+    w = o["width"]
+    mask = (1 << w)-1
+    def rot(x,k):
+        k %= w
+        return ((x>>k) | (x<<(w-k))) & mask
+    def fun(x,rule):
+        left = ((x<<1) | (x>>(w-1))) & mask
+        right = ((x>>1) | (x<<(w-1))) & mask
+        out = 0
+        for i in range(8):
+            if (rule>>i)&1:
+                out |= (left if i&4 else ~left) & (x if i&2 else ~x) & (right if i&1 else ~right)
+        return out & mask
+    for rule in range(256):
+        rotations = set(range(w))
+        for test in o["calibration"]:
+            a,b = test["initial"]
+            for _ in range(test["steps"]):
+                a,b = b, a ^ fun(b,rule)
+            rotations = {k for k in rotations if [rot(a,k),rot(b,k)] == test["exported"]}
+            if not rotations:
+                break
+        if rotations:
+            k = next(iter(rotations))
+            a,b = [rot(v,-k) for v in o["exported_terminal"]]
+            for _ in range(o["main_steps"]):
+                a,b = b ^ fun(a,rule), a
+            return f"{rule},{(-k)%w},{a},{b}"
+    raise ValueError("No loom rule")
+
+
+def serpentine(c):
+    o = objects(c)["observations.json"]
+    for xor in (True, False):
+        for odd in (True, False):
+            rows = {}
+            for y, pixels, mask in o["rows"]:
+                vals = [v ^ (mask ^ 17) if xor else v ^ mask for v in pixels]
+                rows[y] = vals[::-1] if y % 2 == int(odd) else vals
+            for offset in (0,1):
+                try:
+                    answer = "".join(o["alphabet"][rows[i//o["width"]][i%o["width"]]]
+                                     for i in (j-offset for j in o["indices"]))
+                    if hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]:
+                        return answer
+                except (IndexError,KeyError):
+                    pass
+    raise ValueError("Film digest mismatch")
+
+
+def mosaic(c):
+    o = objects(c)["damaged-clues.json"]
+    n = o["size"]
+    def domain(clue):
+        runs, total = clue["runs"], clue["total"]
+        out = []
+        def place(i, pos, left, bits):
+            if i == len(runs):
+                if left == 0:
+                    out.append(bits)
+                return
+            remain = len(runs)-i-1
+            lens = range(1,left-remain+1) if runs[i] is None else [runs[i]]
+            for length in lens:
+                if length > left-remain:
+                    continue
+                for start in range(pos,n-length+1):
+                    if start+length+remain > n:
+                        break
+                    place(i+1,start+length+1,left-length,bits | (((1<<length)-1)<<start))
+        place(0,0,total,0)
+        return out
+    initial = [domain(x) for x in o["rows"]+o["columns"]]
+    def search(dom):
+        while True:
+            if any(not d for d in dom):
+                return None
+            changed = False
+            for i in range(n):
+                for j in range(n):
+                    r, col = dom[i], dom[n+j]
+                    rv = {v>>j&1 for v in r}
+                    cv = {v>>i&1 for v in col}
+                    both = rv & cv
+                    if not both:
+                        return None
+                    if len(both) == 1:
+                        bit = next(iter(both))
+                        if len(rv)>1:
+                            dom[i] = [v for v in r if v>>j&1 == bit]
+                            changed = True
+                        if len(cv)>1:
+                            dom[n+j] = [v for v in col if v>>i&1 == bit]
+                            changed = True
+            if not changed:
+                break
+        if all(len(d)==1 for d in dom):
+            rows = [d[0] for d in dom[:n]]
+            half = n//2
+            quads = [sum((rows[i]>>j)&1 for i in range(a,a+half)
+                         for j in range(b,b+half)) for a,b in ((0,0),(0,half),(half,0),(half,half))]
+            diags = [sum((rows[i]>>i)&1 for i in range(n)),
+                     sum((rows[i]>>(n-1-i))&1 for i in range(n))]
+            return rows if quads == o["quadrants"] and diags == o["diagonals"] else None
+        i = min((i for i,d in enumerate(dom) if len(d)>1),key=lambda i:len(dom[i]))
+        for v in dom[i]:
+            nxt = dom.copy()
+            nxt[i] = [v]
+            result = search(nxt)
+            if result is not None:
+                return result
+        return None
+    rows = search(initial)
+    assert rows is not None
+    return "".join(str(v>>j&1) for v in rows for j in range(n))
+
+
+def subset(c):
+    o = objects(c)["observations.json"]
+    weights = o["weights"]
+    mid = len(weights)//2
+    def subsets(start,end):
+        vals = [(0,0,0,0)]
+        for i in range(start,end):
+            vals += [(n+1,s+weights[i],q+(i+1)**3,mask | (1<<i)) for n,s,q,mask in vals]
+        return vals
+    right = {}
+    for n,s,q,m in subsets(mid,len(weights)):
+        right.setdefault((n,s,q),[]).append(m)
+    for n,s,q,m in subsets(0,mid):
+        for other in right.get((15-n,o["sum"]-s,o["check"]-q),[]):
+            answer = ",".join(str(i) for i in range(len(weights)) if (m|other)>>i&1)
+            if hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]:
+                return answer
+    raise ValueError("No subset")
+
+
+def overlapping(c):
+    o = objects(c)["observations.json"]
+    for sign in (1,-1):
+        source = [None]*101
+        valid = True
+        for start,rot,fragment in o["records"]:
+            k = sign*rot % len(fragment)
+            frag = fragment[k:]+fragment[:k]
+            for j,v in enumerate(frag):
+                idx = (start+j)%101
+                if source[idx] is not None and source[idx] != v:
+                    valid = False
+                source[idx] = v
+        if valid and all(v is not None for v in source):
+            answer = ",".join(str(source[i]) for i in o["indices"])
+            if hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]:
+                return answer
+    raise ValueError("No overlap")
+
+
+def glass(c):
+    import io
+    import numpy as np
+    from PIL import Image
+    o = objects(c)
+    card = o["plate-card.json"]
+    parts = []
+    for i in range(4):
+        ref, exp = [np.array(Image.open(io.BytesIO(base64.b64decode(o[f"plate-{i}-{kind}.bmp"])))
+                              .convert("RGB"))[:,:,::-1] for kind in ("reference","exposed")]
+        coords = [list(map(tuple,np.argwhere(np.all(ref == color,axis=2))))
+                  for color in card["fiducial_bgr"]]
+        for y0,x0 in coords[0]:
+            for y1,x1 in coords[1]:
+                dy,dx = y1-y0,x1-x0
+                if dx == dy == 0:
+                    continue
+                for y2,x2 in coords[2]:
+                    ey,ex = y2-y0,x2-x0
+                    if dx*ex+dy*ey or dx*dx+dy*dy != ex*ex+ey*ey:
+                        continue
+                    if not all(0 <= y0+x*dy+y*ey < ref.shape[0] and
+                               0 <= x0+x*dx+y*ex < ref.shape[1]
+                               for x,y in itertools.product((0,15),repeat=2)):
+                        continue
+                    for offset in range(3):
+                        bits = []
+                        for y in range(1,16):
+                            for x in range(1,16):
+                                yy,xx = y0+x*dy+y*ey,x0+x*dx+y*ex
+                                ch = (x+2*y+offset)%3
+                                bits.append(int(ref[yy,xx,ch]^exp[yy,xx,ch])&1)
+                        raw = bytes(sum(bits[j+k] << (7-k) for k in range(8))
+                                    for j in range(0,208,8))
+                        if raw[0] < 3 and raw[1] == 20 and zlib.crc32(raw[:22]) == int.from_bytes(raw[22:26],"big"):
+                            parts.append((i,raw[0],raw[2:22]))
+    for choice in itertools.combinations(parts,3):
+        if len({x[0] for x in choice}) != 3 or len({x[1] for x in choice}) != 3:
+            continue
+        msg = b"".join(x[2] for x in sorted(choice,key=lambda x:x[1]))
+        if zlib.crc32(msg) == card["combined_crc32"]:
+            return msg.decode("ascii")
+    raise ValueError("No glass frames")
+
+
+def matching(c):
+    obs = objects(c)
+    left = obs["left-register.json"]["records"]
+    right = obs["right-register.json"]
+    cal = right["calibration"]
+    transforms = []
+    for j in range(5):
+        score, i, sign, bias = max((sum(sign*a[i]+bias == b[j] for a,b in cal),i,sign,bias)
+            for i in range(5) for sign in (-1,1)
+            for bias in {b[j]-sign*a[i] for a,b in cal})
+        assert score >= len(cal)-right["calibration_faults"]
+        transforms.append((i,sign,bias))
+    assert len({i for i,_,_ in transforms}) == 5
+    pairs = []
+    for l in left:
+        pred = [sign*l["signature"][i]+bias for i,sign,bias in transforms]
+        candidates = [r for r in right["records"] if
+                      sum(a!=b for a,b in zip(pred,r["signature"])) <= right["record_faults_per_signature"]]
+        assert len(candidates) == 1
+        pairs.append(l["id"]+":"+candidates[0]["id"])
+    return ",".join(sorted(pairs))
+
+
+def composite(c):
+    global P
+    import random
+    o = objects(c)["observations.json"]
+    old, P = P, o["p"]
+    try:
+        probes = o["probes"]
+        n = len(o["target"])
+        rng = random.Random(12)
+        coeff = []
+        for j in range(n):
+            for _ in range(2000):
+                sample = rng.sample(probes,n+1)
+                v = linear([list(x)+[1,y[j]] for x,y in sample],n+1)
+                if v and sum((sum(a*b for a,b in zip(v,x))+v[-1]) % P == y[j]
+                             for x,y in probes) >= len(probes)-5:
+                    coeff.append(v)
+                    break
+            else:
+                raise ValueError("Affine row not found")
+        target = []
+        for row in o["target"]:
+            decoded = linear([v[:-1]+[(row[i]-v[-1]) % P]
+                              for i,v in enumerate(coeff)],n)
+            assert decoded is not None
+            target.extend(decoded)
+        while target and target[-1] == 0:
+            target.pop()
+        answer = bytes(target).decode("ascii")
+        assert hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]
+        return answer
+    finally:
+        P = old
+
+
+def resonance(c):
+    import random
+    obs = objects(c)
+    cal = obs["impulse-calibration.json"]
+    ring = obs["shuffled-ring.json"]
+    rng = random.Random(10)
+    trials = cal["trials"]
+    n = cal["kernel_length"]
+    for _ in range(5000):
+        sample = rng.sample(trials,n)
+        v = linear([list(x[1:])+[1,(y-x[0]) % P] for x,y in sample],n)
+        if v is None:
+            continue
+        v = [x if x <= P//2 else x-P for x in v]
+        kernel, bias = [1]+v[:-1], v[-1]
+        lo,hi = cal["coefficient_range"]
+        if not all(lo <= x <= hi for x in kernel) or not cal["bias_range"][0] <= bias <= cal["bias_range"][1]:
+            continue
+        if sum(sum(a*b for a,b in zip(kernel,x))+bias == y for x,y in trials) >= len(trials)-cal["faults"]:
+            break
+    else:
+        raise ValueError("Kernel not found")
+    samples = ring["samples"]
+    for k in range(len(samples)):
+        seq = samples[k:]+samples[:k]
+        history = ring["history_oldest_first"].copy()
+        msg = []
+        for y in seq:
+            x = y-bias-sum(a*b for a,b in zip(kernel[1:],reversed(history[-(n-1):])))
+            if not 0 <= x <= 127:
+                break
+            msg.append(x)
+            history.append(x)
+        else:
+            if zlib.crc32(bytes(msg)) == ring["message_crc32"]:
+                return bytes(msg).decode("ascii")+"|"+",".join(map(str,kernel+[bias]))
+    raise ValueError("Ring CRC failed")
+
+
+def state_echo(c):
+    obs = objects(c)
+    cal = obs["compound-traces.json"]
+    rec = obs["recording.json"]
+    states, symbols, traces = cal["states"], cal["input_symbols"], cal["traces"]
+    output = {}
+    for t in traces:
+        key = (t["start"],t["inputs"][0])
+        assert key not in output or output[key] == t["outputs"][0]
+        output[key] = t["outputs"][0]
+    nxt = {}
+    for s in states:
+        for a in symbols:
+            tests = [t for t in traces if t["start"] == s and t["inputs"][0] == a]
+            scores = [(sum(output[v,t["inputs"][1]] == t["outputs"][1] for t in tests),v)
+                      for v in states]
+            scores.sort(reverse=True)
+            assert scores[0][0] > scores[1][0]
+            nxt[s,a] = scores[0][1]
+    s = rec["initial"]
+    msg = ""
+    for v in rec["encoded"]:
+        a = next(a for a in symbols if output[s,a] == v)
+        msg += a
+        s = nxt[s,a]
+    assert s == rec["terminal"] and zlib.crc32(msg.encode()) == rec["crc32"]
+    table = "\n".join(f"{s},{a},{output[s,a]},{nxt[s,a]}" for s in sorted(states) for a in symbols)
+    return msg+"|"+hashlib.sha256(table.encode()).hexdigest()
+
+
+def orphan(c):
+    from collections import Counter
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    def bm(seq):
+        C, B, L, m, b = [1], [1], 0, 1, 1
+        for n in range(len(seq)):
+            d = (seq[n]+sum(C[i]*seq[n-i] for i in range(1,L+1))) % p
+            if not d:
+                m += 1
+                continue
+            T = C[:]
+            factor = d*pow(b,-1,p) % p
+            C += [0]*max(0,len(B)+m-len(C))
+            for j,v in enumerate(B):
+                C[j+m] = (C[j+m]-factor*v) % p
+            if 2*L <= n:
+                L, B, b, m = n+1-L, T, d, 1
+            else:
+                m += 1
+        return tuple(C[:L+1])
+    counts = Counter(bm(s) for s in o["probes"])
+    rec, count = counts.most_common(1)[0]
+    assert len(rec) == 10 and rec[-1] and count >= 11
+    seq = o["terminal"][:]
+    for _ in range(120-len(seq)):
+        prev = -sum(rec[j]*seq[8-j] for j in range(9)) * pow(rec[9],-1,p) % p
+        seq.insert(0,prev)
+    answer = ",".join(map(str,seq[:9]))
+    assert hashlib.sha256(answer.encode()).hexdigest() == o["answer_sha256"]
+    return answer
+
+
+def column_cipher(c):
+    o = objects(c)["observations.json"]
+    pairs = [(a[j:j+7],b[j:j+7]) for a,b in o["probes"] for j in range(0,len(a),7)]
+    positions = {}
+    for out in range(7):
+        for inp in range(7):
+            mapping = {}
+            for a,b in pairs:
+                if a[inp] in mapping and mapping[a[inp]] != b[out]:
+                    break
+                mapping[a[inp]] = b[out]
+            else:
+                if len(set(mapping.values())) == len(mapping):
+                    positions[out] = inp
+    assert len(positions) == 7 and len(set(positions.values())) == 7
+    inv = {b[out]:a[inp] for a,b in pairs for out,inp in positions.items()}
+    target = o["target"]
+    msg = ""
+    for j in range(0,len(target),7):
+        block = [""]*7
+        for out,inp in positions.items():
+            block[inp] = inv[target[j+out]]
+        msg += "".join(block)
+    msg = msg[:o["length"]]
+    assert hashlib.sha256(msg.encode()).hexdigest() == o["answer_sha256"]
+    return msg
+
+
+def budget(c):
+    o = objects(c)["budgets.json"]
+    items = sorted(o["items"],key=lambda v:v["id"])
+    cap = o["budgets"]
+    remaining = [0]*(len(items)+1)
+    for i in range(len(items)-1,-1,-1):
+        remaining[i] = remaining[i+1]+items[i]["value"]
+    best, ids = -1, None
+    def search(i,cost,value,chosen):
+        nonlocal best, ids
+        if value+remaining[i] < best:
+            return
+        if i == len(items):
+            if value > best or value == best and chosen < ids:
+                best,ids = value,chosen
+            return
+        item = items[i]
+        nxt = [a+b for a,b in zip(cost,item["costs"])]
+        if all(a<=b for a,b in zip(nxt,cap)):
+            search(i+1,nxt,value+item["value"],chosen+[item["id"]])
+        search(i+1,cost,value,chosen)
+    search(0,[0]*len(cap),0,[])
+    return str(best)+"|"+",".join(ids)
+
+
+def erased_stripes(c):
+    obs = objects(c)
+    card = obs["card.json"]
+    stripes = {}
+    for name, enc in obs.items():
+        if not name.startswith("shards/"):
+            continue
+        raw = base64.b64decode(enc)
+        if len(raw) != 3+card["block_bytes"]+4 or zlib.crc32(raw[:-4]) != int.from_bytes(raw[-4:],"big"):
+            continue
+        seq, lane = struct.unpack(">HB",raw[:3])
+        stripes.setdefault(seq,{})[lane] = raw[3:-4]
+    out = bytearray()
+    for seq in range(card["stripes"]):
+        lanes = stripes[seq]
+        for lane in range(card["data_lanes"]):
+            if lane not in lanes:
+                lanes[lane] = bytes(a for a in __import__("functools").reduce(
+                    lambda x,y: bytes(u^v for u,v in zip(x,y)),
+                    lanes.values(), bytes(card["block_bytes"])))
+        out.extend(b"".join(lanes[i] for i in range(card["data_lanes"])))
+    out = out[:card["size"]]
+    assert hashlib.sha256(out).hexdigest() == card["archive_sha256"]
+    return out[256:304].decode("ascii")
+
+
+def parity_cathedral(c):
+    global P
+    o = objects(c)["paired-shares.json"]
+    old, P = P, o["modulus"]
+    try:
+        rows = [(r["x"],r["unordered_pair"]) for r in o["rows"] if r["unordered_pair"] is not None]
+        s = recover([(x,(v[0]+v[1]) % P) for x,v in rows],o["degree_each"])
+        q = recover([(x,v[0]*v[1] % P) for x,v in rows],2*o["degree_each"])
+        h = sqrtpoly(add(mul(s,s),[4*v % P for v in q],-1))
+        a,b = [v*pow(2,-1,P) % P for v in add(s,h)], [v*pow(2,-1,P) % P for v in add(s,h,-1)]
+        a += [0]*(o["degree_each"]+1-len(a))
+        b += [0]*(o["degree_each"]+1-len(b))
+        a,b = sorted((a,b))
+        bad = sorted(x for x,v in rows if sorted(v) != sorted((ev(a,x),ev(b,x))))
+        assert len(bad) == o["bad_pairs"]
+        return ",".join(map(str,a))+"|"+",".join(map(str,b))+"|"+",".join(map(str,bad))
+    finally:
+        P = old
+
+
+def calibration_film(c):
+    import io
+    import numpy as np
+    from PIL import Image
+    o = objects(c)
+    card = o["card.json"]
+    img = np.array(Image.open(io.BytesIO(base64.b64decode(o["film.ppm"]))))
+    prototypes = {r["nibble"]:sum(r["samples"])/len(r["samples"]) for r in card["calibration"]}
+    nibbles = []
+    for row,shift in zip(img,card["row_left_shifts"]):
+        row = np.roll(row,shift,axis=0)
+        nibbles.extend(min(prototypes,key=lambda k:abs(int(pixel[0])-prototypes[k])) for pixel in row)
+    raw = bytes((nibbles[i]<<4)|nibbles[i+1] for i in range(0,len(nibbles),2))[:card["size"]]
+    assert hashlib.sha256(raw).hexdigest() == card["archive_sha256"]
+    return raw[256:304].decode("ascii")
+
+
+def reservoir(c):
+    o = objects(c)["reservoir.json"]
+    n, demand = o["nodes"], o["demand"]
+    graph = [[] for _ in range(n)]
+    references = []
+    for name,u,v,cap,cost in o["edges"]:
+        idx = len(graph[u])
+        graph[u].append([v,len(graph[v]),cap,cost])
+        graph[v].append([u,idx,0,-cost])
+        references.append((name,u,idx,cap,cost))
+    sent = 0
+    while sent < demand:
+        dist = [math.inf]*n
+        prev = [None]*n
+        dist[0] = 0
+        for _ in range(n-1):
+            changed = False
+            for u in range(n):
+                if dist[u] == math.inf:
+                    continue
+                for j,(v,rev,cap,cost) in enumerate(graph[u]):
+                    if cap and dist[u]+cost < dist[v]:
+                        dist[v],prev[v] = dist[u]+cost,(u,j)
+                        changed = True
+            if not changed:
+                break
+        assert prev[n-1] is not None
+        amount, v = demand-sent,n-1
+        while v:
+            u,j = prev[v]
+            amount = min(amount,graph[u][j][2])
+            v = u
+        v = n-1
+        while v:
+            u,j = prev[v]
+            edge = graph[u][j]
+            edge[2] -= amount
+            graph[v][edge[1]][2] += amount
+            v = u
+        sent += amount
+    flows = [(name,cap-graph[u][idx][2],cost) for name,u,idx,cap,cost in references]
+    total = sum(f*cost for _,f,cost in flows)
+    return str(total)+"|"+",".join(f"{name}:{f}" for name,f,_ in sorted(flows) if f)
+
+
+def projection(c):
+    import random
+    import numpy as np
+    o = objects(c)["projection.json"]
+    h,w = o["height"],o["width"]
+    rows,cols = o["row_totals"],o["column_totals"]
+    def grid(v):
+        a = np.zeros((h,w),dtype=np.int64)
+        a[:-1,:-1] = np.array(v).reshape(h-1,w-1)
+        a[:-1,-1] = np.array(rows[:-1])-a[:-1,:-1].sum(axis=1)
+        a[-1,:-1] = np.array(cols[:-1])-a[:-1,:-1].sum(axis=0)
+        a[-1,-1] = rows[-1]-a[-1,:-1].sum()
+        return a.ravel()
+    n = (h-1)*(w-1)
+    base = grid([0]*n)
+    basis = np.array([grid(v)-base for v in np.eye(n,dtype=np.int64)])
+    masks = np.array([r["mask"] for r in o["measurements"]],dtype=np.int64)
+    Y = np.array([r["reading"] for r in o["measurements"]],dtype=np.int64)
+    X, y = masks@basis.T % P, (Y-masks@base) % P
+    rng = random.Random(11)
+    for _ in range(3000):
+        ix = rng.sample(range(len(X)),n)
+        aug = np.concatenate((X[ix].copy(),y[ix,None].copy()),axis=1)
+        for j in range(n):
+            t = next((k for k in range(j,n) if aug[k,j]),None)
+            if t is None:
+                break
+            aug[[j,t]] = aug[[t,j]]
+            aug[j] = aug[j]*pow(int(aug[j,j]),-1,P) % P
+            f = aug[:,j].copy()
+            f[j] = 0
+            aug = (aug-f[:,None]*aug[j][None,:]) % P
+        else:
+            v = aug[:,-1]
+            if np.any(v > o["max_cell"]):
+                continue
+            a = (base+v@basis)
+            if np.any(a<0) or np.any(a>o["max_cell"]):
+                continue
+            bad = [r["id"] for r,pred in zip(o["measurements"],masks@a) if r["reading"] != pred]
+            if len(bad) == o["faults"]:
+                return "".join(map(str,a.tolist()))+"|"+",".join(sorted(bad))
+    raise ValueError("No projection grid")
+
+
+def unglossed(c):
+    obs = objects(c)
+    cal = obs["compound-lexicon.json"]
+    target = obs["long-inscription.json"]
+    examples = cal["examples"]
+    def splits(s):
+        for a,b in itertools.product(range(cal["minimum_lexeme_length"],cal["maximum_lexeme_length"]+1),repeat=2):
+            if cal["minimum_lexeme_length"] <= len(s)-a-b <= cal["maximum_lexeme_length"]:
+                yield s[:a],s[a:a+b],s[a+b:]
+    choices = [list(splits(e["encoded"])) for e in examples]
+    def visit(idx,mapping):
+        if idx == len(examples):
+            return mapping
+        symbols = examples[idx]["gloss"]
+        for lex in choices[idx]:
+            new = mapping.copy()
+            for sym,word in zip(symbols,lex):
+                if sym in new:
+                    if new[sym] != word:
+                        break
+                elif any(word.startswith(v) or v.startswith(word) for v in new.values()):
+                    break
+                else:
+                    new[sym] = word
+            else:
+                found = visit(idx+1,new)
+                if found is not None:
+                    return found
+        return None
+    mapping = visit(0,{})
+    assert mapping is not None
+    inverse = {v:k for k,v in mapping.items()}
+    text = target["encoded"]
+    msg, pos = "", 0
+    while pos < len(text):
+        word = next(text[pos:pos+k] for k in range(cal["minimum_lexeme_length"],cal["maximum_lexeme_length"]+1)
+                    if text[pos:pos+k] in inverse)
+        msg += inverse[word]
+        pos += len(word)
+    assert len(msg) == target["symbol_count"] and zlib.crc32(msg.encode()) == target["crc32"]
+    return msg+"|"+",".join(mapping[s] for s in cal["symbols"])
+
+
+def interaction(c):
+    import random
+    o = objects(c)["samples.json"]
+    rng = random.Random(17)
+    rows = o["rows"]
+    for i,j in itertools.combinations(range(o["features"]),2):
+        X = [[1]+r["features"]+[r["features"][i]*r["features"][j]] for r in rows]
+        for _ in range(1500):
+            ix = rng.sample(range(len(rows)),len(X[0]))
+            coef = linear([X[k]+[rows[k]["output"]] for k in ix],len(X[0]))
+            if coef is None:
+                continue
+            coef = [v if v <= P//2 else v-P for v in coef]
+            if not coef[-1] or max(map(abs,coef)) > o["bound"]:
+                continue
+            bad = [r["id"] for x,r in zip(X,rows) if sum(a*b for a,b in zip(x,coef)) != r["output"]]
+            if len(bad) == o["corrupt_rows"]:
+                return f"{i},{j}|"+",".join(map(str,coef))+"|"+",".join(sorted(bad))
+    raise ValueError("No interaction model")
+
+
+def frozen(c):
+    import random
+    o = objects(c)["recurrence.json"]
+    old = globals()["P"]
+    p,n = o["modulus"],o["order"]
+    rng = random.Random(2)
+    traces = o["traces"]
+    for _ in range(3000):
+        ix = rng.sample(range(len(traces)),n)
+        co = linear([list(reversed(traces[i][:n]))+[traces[i][n]] for i in ix],n,p)
+        if co is None:
+            continue
+        if sum(sum(a*b for a,b in zip(co,reversed(t[:n]))) % p == t[n] for t in traces) < len(traces)-o["order"]-2:
+            continue
+        def forecast(seed,count):
+            seq = list(seed)
+            for _ in range(count):
+                seq.append(sum(a*b for a,b in zip(co,reversed(seq[-n:]))) % p)
+            return seq[n:]
+        if all(sum(a!=b for a,b in zip(forecast(t[:n],len(t)-n),t[n:])) == 1 for t in traces):
+            return ",".join(map(str,co))+"|"+",".join(map(str,forecast(o["terminal_seed"],o["forecast_count"])))
+    raise ValueError("No frozen recurrence")
+
+
+def broken_directory(c):
+    obs = objects(c)
+    card = obs["directory-card.json"]
+    blocks = {}
+    for name,enc in obs.items():
+        if not name.startswith("fragments/"):
+            continue
+        raw = base64.b64decode(enc)
+        if len(raw)<8 or (len(raw)-8)%2:
+            continue
+        for rev in ("A","B"):
+            if rev == "A":
+                parent,ordinal,size,crc = struct.unpack("<BBHI",raw[:8])
+            else:
+                crc,ordinal,parent,size = struct.unpack(">IBBH",raw[:8])
+            if size != len(raw)-8 or ordinal >= 8:
+                continue
+            payload = bytes(v ^ ((parent ^ (ordinal*29)) & 255) for v in raw[8:])
+            delta = bytearray()
+            for a,b in zip(payload[::2],payload[1::2]):
+                count,val = (a,b) if rev == "A" else (b,a)
+                if not count:
+                    break
+                delta.extend([val]*count)
+            else:
+                prev = 0
+                plain = bytearray()
+                for v in delta:
+                    prev ^= v
+                    plain.append(prev)
+                if zlib.crc32(plain) == crc:
+                    blocks.setdefault((ordinal,parent),set()).add((crc,bytes(plain)))
+    def walk(i,crc,out):
+        if i == card["blocks"]:
+            if crc == card["terminal_crc32"] and hashlib.sha256(out).hexdigest() == card["archive_sha256"]:
+                return out.decode("ascii")
+            return None
+        for nxt,plain in blocks.get((i%8,crc&255),[]):
+            found = walk(i+1,nxt,out+plain)
+            if found is not None:
+                return found
+        return None
+    result = walk(0,0,b"")
+    if result is None:
+        raise ValueError("No directory chain")
+    return result
+
+
+def polynomial_gcd(a,b):
+    a,b = trim(a),trim(b)
+    while b:
+        _,r = div(a,b)
+        a,b = b,r
+    return [v*pow(a[-1],-1,P) % P for v in a] if a else []
+
+
+def rational(c):
+    global P
+    o = objects(c)["fractional.json"]
+    old,P = P,o["prime"]
+    try:
+        nd,dd = o["numerator_degree"],o["denominator_degree"]
+        for e in range(o["faults"]+1):
+            un,vn = nd+e+1,dd+e
+            rows = [([pow(x,j,P) for j in range(un)] +
+                     [-y*pow(x,j,P) % P for j in range(vn)] +
+                     [y*pow(x,vn,P) % P]) for x,y in o["rows"]]
+            sol = linear(rows,un+vn)
+            if sol is None:
+                continue
+            u,v = sol[:un],sol[un:]+[1]
+            g = polynomial_gcd(u,v)
+            a,ra = div(u,g)
+            b,rb = div(v,g)
+            if ra or rb or len(a) != nd+1 or len(b) != dd+1:
+                continue
+            scale = pow(b[-1],-1,P)
+            a,b = [v*scale % P for v in a],[v*scale % P for v in b]
+            bad = sorted(x for x,y in o["rows"] if ev(b,x)==0 or ev(a,x) != y*ev(b,x) % P)
+            if len(bad) == o["faults"]:
+                return "|".join(",".join(map(str,v)) for v in (a,b,bad))
+        raise ValueError("No rational function")
+    finally:
+        P = old
+
+
+def spectrum(c):
+    o = objects(c)["spectrum-graph.json"]
+    costs = o["costs"]
+    n = len(costs)
+    neighbors = [set() for _ in range(n)]
+    for a,b in o["edges"]:
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+    colors = [-1]*n
+    best, vector = math.inf, None
+    def visit(total,remaining):
+        nonlocal best,vector
+        if not remaining:
+            if total < best or total == best and colors < vector:
+                best,vector = total,colors[:]
+            return
+        options = {i:[v for v in range(4) if all(colors[j] != v for j in neighbors[i])]
+                   for i in remaining}
+        if any(not v for v in options.values()):
+            return
+        lower = total+sum(min(costs[i][v] for v in options[i]) for i in remaining)
+        if lower > best:
+            return
+        i = min(remaining,key=lambda i:(len(options[i]),-len(neighbors[i]&remaining),i))
+        for v in sorted(options[i],key=lambda v:(costs[i][v],v)):
+            colors[i] = v
+            visit(total+costs[i][v],remaining-{i})
+        colors[i] = -1
+    visit(0,set(range(n)))
+    return str(best)+"|"+"".join(map(str,vector))
+
+
+def xor_linear(rows,n):
+    a = rows[:]
+    k = 0
+    for j in range(n):
+        t = next((i for i in range(k,len(a)) if a[i]>>j&1),None)
+        if t is None:
+            return None
+        a[k],a[t] = a[t],a[k]
+        for i in range(len(a)):
+            if i != k and a[i]>>j&1:
+                a[i] ^= a[k]
+        k += 1
+    if any((v & ((1<<n)-1)) == 0 and v>>n&1 for v in a):
+        return None
+    return sum((a[j]>>n&1)<<j for j in range(n))
+
+
+def binary_lattice(c):
+    import random
+    o = objects(c)["binary-calibration.json"]
+    w = o["width"]
+    rng = random.Random(21)
+    masks = []
+    for j in range(w):
+        for _ in range(3000):
+            sample = rng.sample(o["traces"],w+1)
+            v = xor_linear([x|(1<<w)|((y>>j&1)<<(w+1)) for x,y in sample],w+1)
+            if v is not None and sum(((v & (x|(1<<w))).bit_count()&1) == (y>>j&1)
+                                     for x,y in o["traces"]) >= len(o["traces"])-o["max_faults_per_output_bit"]:
+                masks.append(v)
+                break
+        else:
+            raise ValueError("Binary parity mask not found")
+    out = []
+    for y in o["capture"]:
+        x = xor_linear([(v & ((1<<w)-1)) | (((y>>j&1)^(v>>w&1))<<w)
+                        for j,v in enumerate(masks)],w)
+        assert x is not None
+        out.append(f"{x:05x}")
+    return ",".join(out)
+
+
+def clockwork(c):
+    from collections import Counter
+    obs = objects(c)
+    cal,prog = obs["calibration.json"],obs["program.json"]
+    traces = cal["compound_traces"]
+    codes = sorted({op for t in traces for op,a,b in t["instructions"]})
+    names = ("XOR","ADD","ROL","SWAP","MIX","MUL","XORMIX")
+    def run(raw, instructions, mapping, inverse=False):
+        r = list(raw)
+        for op,a,b in (reversed(instructions) if inverse else instructions):
+            name = mapping[op]
+            if name == "XOR":
+                r[a] ^= b
+            elif name == "ADD":
+                r[a] = (r[a]+(-b if inverse else b)) & 255
+            elif name == "ROL":
+                k = (-b if inverse else b) % 8
+                r[a] = ((r[a]<<k)|(r[a]>>(8-k))) & 255
+            elif name == "SWAP":
+                r[a],r[b] = r[b],r[a]
+            elif name == "MIX":
+                r[a] = (r[a]+(-r[b] if inverse else r[b])) & 255
+            elif name == "MUL":
+                r[a] = r[a]*(pow(b|1,-1,256) if inverse else b|1) & 255
+            elif name == "XORMIX":
+                r[a] ^= r[b]
+        return bytes(r)
+    def signatures(rows):
+        return Counter(zip(*rows))
+    expected = signatures([bytes.fromhex(t["exported_after"]) for t in traces[:4]])
+    for perm in itertools.permutations(names):
+        mapping = dict(zip(codes,perm))
+        outputs = [run(bytes.fromhex(t["before"]),t["instructions"],mapping) for t in traces[:4]]
+        if signatures(outputs) != expected:
+            continue
+        outputs += [run(bytes.fromhex(t["before"]),t["instructions"],mapping) for t in traces[4:]]
+        canonical = list(zip(*outputs))
+        exported = list(zip(*(bytes.fromhex(t["exported_after"]) for t in traces)))
+        lookup = {sig:i for i,sig in enumerate(canonical)}
+        if not all(sig in lookup for sig in exported) or len(lookup) != cal["registers"]:
+            continue
+        bus = [lookup[sig] for sig in exported]
+        terminal = bytearray(cal["registers"])
+        for slot,idx in enumerate(bus):
+            terminal[idx] = bytes.fromhex(prog["exported_terminal"])[slot]
+        initial = run(terminal,prog["instructions"],mapping,True)
+        return initial.hex()+"|"+",".join(map(str,bus))+"|"+",".join(f"{k}:{mapping[k]}" for k in codes)
+    raise ValueError("No clockwork mapping")
+
+
+def severance(c):
+    o = objects(c)["partition.json"]
+    n = o["vertices"]
+    quotas = [(sum(1<<v for v in q["vertices"]),q["left_count"]) for q in o["quotas"]]
+    edges = [(1<<a,1<<b,w) for a,b,w in o["edges"]]
+    best,chosen = math.inf,None
+    for rest in itertools.combinations(range(1,n),o["left_size"]-1):
+        mask = 1+sum(1<<i for i in rest)
+        if any((mask&q).bit_count() != count for q,count in quotas):
+            continue
+        cost = sum(w for a,b,w in edges if bool(mask&a) != bool(mask&b))
+        if cost < best:
+            best,chosen = cost,(0,)+rest
+    assert chosen is not None
+    return str(best)+"|"+",".join(map(str,chosen))
+
+
+def congruence(c):
+    o = objects(c)["observations.json"]
+    residues = [[] for _ in range(5)]
+    for table in o["tables"]:
+        p,rows = table["p"],table["rows"]
+        for ix in itertools.combinations(range(len(rows)),5):
+            co = linear([rows[i][:5]+[rows[i][5]] for i in ix],5,p)
+            if co is not None and sum(sum(a*b for a,b in zip(co,r)) % p == r[5] for r in rows) >= len(rows)-3:
+                for j,v in enumerate(co):
+                    residues[j].append((v,p))
+                break
+        else:
+            raise ValueError("No congruence solution")
+    ans = ",".join(str(crt(r)[0]) for r in residues)
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def packed_oracle(c):
+    obs = objects(c)
+    fixtures = obs["assembler-fixtures.json"]["fixtures"]
+    best = None
+    for perm in itertools.permutations(range(3)):
+        masks = {}
+        for f in fixtures:
+            packed = bytes.fromhex(f["packed"])
+            mask = tuple(packed[j]^f["logical"][perm[j]] for j in range(3))
+            masks[mask] = masks.get(mask,0)+1
+        mask,score = max(masks.items(),key=lambda kv:kv[1])
+        if best is None or score > best[0]:
+            best = score,perm,mask
+    score,perm,mask = best
+    assert score == len(fixtures)-obs["assembler-fixtures.json"]["faults"]
+    def unpack(raw):
+        instructions = []
+        for i in range(0,len(raw),3):
+            fields = [0]*3
+            for j in range(3):
+                fields[perm[j]] = raw[i+j]^mask[j]
+            instructions.append(fields)
+        return instructions
+    cal = obs["compound-traces.json"]
+    traces = [{"before":t["before"],"instructions":unpack(bytes.fromhex(t["packed_stream"])),
+               "exported_after":t["exported_after"]} for t in cal["traces"]]
+    program = unpack(base64.b64decode(obs["program.bin"]))
+    synthetic = {"observations":[
+        {"name":"calibration.json","json":{"registers":cal["registers"],"compound_traces":traces}},
+        {"name":"program.json","json":{"instructions":program,"exported_terminal":obs["terminal.json"]["exported"]}}]}
+    initial,bus,ops = clockwork(synthetic).split("|")
+    return initial+"|"+",".join(map(str,perm))+"|"+",".join(map(str,mask))+"|"+bus+"|"+ops
+
+
+def triangular(c):
+    o = objects(c)["observations.json"]
+    masks = []
+    for i in range(o["width"]):
+        pairs = list(itertools.combinations(range(i),2)) if i>=2 else [None]
+        for pair in pairs:
+            n = i+1+(pair is not None)
+            rows = []
+            for x,y in o["probes"]:
+                v = (x & ((1<<i)-1)) | (1<<i)
+                if pair is not None:
+                    v |= (((x>>pair[0]) & (x>>pair[1]))&1) << (i+1)
+                rows.append(v | ((((x^y)>>i)&1)<<n))
+            co = xor_linear(rows,n)
+            if co is not None:
+                masks.append((co,pair))
+                break
+        else:
+            raise ValueError("No triangular bit")
+    out = []
+    for y in o["target"]:
+        x = 0
+        for i,(co,pair) in enumerate(masks):
+            v = (x & ((1<<i)-1)) | (1<<i)
+            if pair is not None:
+                v |= (((x>>pair[0]) & (x>>pair[1]))&1) << (i+1)
+            bit = ((co & v).bit_count()&1) ^ (y>>i&1)
+            x |= bit<<i
+        out.append(x)
+    raw = b"".join(x.to_bytes(3,"little") for x in out).rstrip(b"\0")
+    answer = raw.decode("ascii")
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return answer
+
+
+def carry(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    for a in range(1,p):
+        for b in range(p):
+            x,y = o["probes"][0]
+            s = (y[0]-a*x[0]-b) % p
+            initial = s
+            valid = True
+            for inp,out in o["probes"]:
+                s = initial
+                for u,v in zip(inp,out):
+                    if (a*u+b+s) % p != v:
+                        valid = False
+                        break
+                    s = (3*s+5*u+v) % p
+                if not valid:
+                    break
+            if valid:
+                s,plain = initial,[]
+                for y in o["target"]:
+                    x = (y-b-s)*pow(a,-1,p) % p
+                    plain.append(x)
+                    s = (3*s+5*x+y) % p
+                raw = bytes(plain)
+                assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+                return raw.decode("ascii")
+    raise ValueError("No carry cipher")
+
+
+def prism(c):
+    import random
+    obs = objects(c)
+    cal,cap = obs["calibration.json"],obs["capture.json"]
+    p = cal["modulus"]
+    labels = cal["channel_labels"]
+    perm = [max(range(6),key=lambda j:sum(r["canonical"][j]==r["exported"][i] for r in labels))
+            for i in range(6)]
+    assert len(set(perm)) == 6
+    def unperm(v):
+        a = [0]*6
+        for i,j in enumerate(perm):
+            a[j] = v[i]
+        return a
+    samples = [(r["stimulus"],unperm(r["exported"])) for r in cal["samples"]]
+    rng = random.Random(3)
+    co = []
+    for j in range(6):
+        for _ in range(3000):
+            sel = rng.sample(samples,7)
+            v = linear([x+[1,y[j]] for x,y in sel],7,p)
+            if v and sum((sum(a*b for a,b in zip(v,x))+v[-1]) % p != y[j]
+                         for x,y in samples) <= cal["sample_faults"]:
+                co.append(v)
+                break
+        else:
+            raise ValueError("No prism affine row")
+    bad = sorted(r["id"] for r,(x,y) in zip(cal["samples"],samples)
+                 if any((sum(a*b for a,b in zip(v,x))+v[-1]) % p != y[j] for j,v in enumerate(co)))
+    assert len(bad) == cal["sample_faults"]
+    prev = cap["initial_feedback"]
+    plain = []
+    for block in cap["blocks"]:
+        y = unperm(block)
+        x = linear([v[:-1]+[(y[j]-v[-1]) % p] for j,v in enumerate(co)],6,p)
+        assert x is not None
+        plain.extend((a-b) % p for a,b in zip(x,prev))
+        prev = y
+    for length in range(len(plain),0,-1):
+        try:
+            msg = "".join(cap["alphabet"][v] for v in plain[:length])
+        except IndexError:
+            continue
+        if zlib.crc32(msg.encode()) == cap["crc32"]:
+            return msg+"|"+",".join(bad)
+    raise ValueError("Prism CRC mismatch")
+
+
+def ring_linear(rows,n,p):
+    a = [[v % p for v in r] for r in rows]
+    for j in range(n):
+        t = next((i for i in range(j,len(a)) if math.gcd(a[i][j],p)==1),None)
+        if t is None:
+            return None
+        a[j],a[t] = a[t],a[j]
+        inv = pow(a[j][j],-1,p)
+        a[j] = [v*inv % p for v in a[j]]
+        for i in range(len(a)):
+            if i != j and a[i][j]:
+                f = a[i][j]
+                a[i] = [(v-f*w) % p for v,w in zip(a[i],a[j])]
+    if any(not any(r[:n]) and r[n] for r in a):
+        return None
+    return [a[i][n] for i in range(n)]
+
+
+def composite_ring(c):
+    import random
+    o = objects(c)["observations.json"]
+    p = o["modulus"]
+    probes = o["probes"]
+    n = len(probes[0][0])
+    rng = random.Random(25)
+    co = []
+    for j in range(n):
+        for _ in range(5000):
+            v = ring_linear([x+[1,y[j]] for x,y in rng.sample(probes,n+1)],n+1,p)
+            if v and sum((sum(a*b for a,b in zip(v,x))+v[-1]) % p != y[j] for x,y in probes) <= 4:
+                co.append(v)
+                break
+        else:
+            raise ValueError("No ring affine row")
+    words = []
+    for y in o["target"]:
+        x = ring_linear([v[:-1]+[(y[j]-v[-1]) % p] for j,v in enumerate(co)],n,p)
+        assert x is not None
+        words.extend(x)
+    raw = b"".join(v.to_bytes(2,"big") for v in words)
+    for k in range(4):
+        msg = raw[:len(raw)-k] if k else raw
+        if hashlib.sha256(msg).hexdigest() == o["answer_sha256"]:
+            return msg.decode("ascii")
+    raise ValueError("Ring digest mismatch")
+
+
+def polyform(c):
+    o = objects(c)["foundry.json"]
+    w,h = o["width"],o["height"]
+    board = {(x,y) for y in range(h) for x in range(w)}-set(map(tuple,o["holes"]))
+    anchors = {k:tuple(v) for k,v in o["anchors"].items()}
+    placements = []
+    for name,cells in o["pieces"].items():
+        forms = set()
+        for flip in (-1,1):
+            for rot in range(4):
+                pts = [(flip*x,y) for x,y in cells]
+                for _ in range(rot):
+                    pts = [(-y,x) for x,y in pts]
+                minx,miny = min(x for x,y in pts),min(y for x,y in pts)
+                forms.add(tuple(sorted((x-minx,y-miny) for x,y in pts)))
+        for form in forms:
+            for dy in range(h):
+                for dx in range(w):
+                    placed = frozenset((x+dx,y+dy) for x,y in form)
+                    if anchors[name] in placed and placed <= board and not any(
+                        v in placed for k,v in anchors.items() if k != name):
+                        placements.append((name,placed))
+    def search(left,free,used):
+        if not left:
+            return used if not free else None
+        options = [(k,p) for k,p in placements if k in left and p <= free]
+        choices = min(([v for v in options if v[0] == k] for k in left),key=len)
+        for k,p in choices:
+            res = search(left-{k},free-p,{**used,k:p})
+            if res is not None:
+                return res
+        return None
+    sol = search(set(o["pieces"]),board,{})
+    assert sol is not None
+    return "|".join(k+":"+ ",".join(f"{x}.{y}" for x,y in sorted(sol[k],key=lambda t:(t[1],t[0])))
+                    for k in sorted(sol))
+
+
+def fraction_linear(rows,n):
+    from fractions import Fraction
+    a = [[Fraction(v) for v in r] for r in rows]
+    for j in range(n):
+        t = next((i for i in range(j,len(a)) if a[i][j]),None)
+        if t is None:
+            return None
+        a[j],a[t] = a[t],a[j]
+        f = a[j][j]
+        a[j] = [v/f for v in a[j]]
+        for i in range(len(a)):
+            if i != j and a[i][j]:
+                f = a[i][j]
+                a[i] = [v-f*w for v,w in zip(a[i],a[j])]
+    if any(not any(r[:n]) and r[n] for r in a):
+        return None
+    return [a[j][n] for j in range(n)]
+
+
+def perspective(c):
+    from fractions import Fraction
+    o = objects(c)["observations.json"]
+    control = [(x,y,Fraction(u),Fraction(v)) for x,y,u,v in o["control"]]
+    def equations(x,y,u,v):
+        return [[x,y,1,0,0,0,-u*x,-u*y,101*u],
+                [0,0,0,x,y,1,-v*x,-v*y,101*v]]
+    for sample in itertools.combinations(control,4):
+        co = fraction_linear(sum((equations(*r) for r in sample),[]),8)
+        if co is None:
+            continue
+        def project(x,y):
+            den = co[6]*x+co[7]*y+101
+            return ((co[0]*x+co[1]*y+co[2])/den,(co[3]*x+co[4]*y+co[5])/den) if den else None
+        if sum(project(x,y)==(u,v) for x,y,u,v in control) < len(control)-5:
+            continue
+        target = tuple(map(Fraction,o["photograph"]))
+        for x,y in itertools.product(range(1,12),repeat=2):
+            if project(x,y) == target:
+                ans = f"{x},{y}"
+                assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+                return ans
+    raise ValueError("No homography")
+
+
+def circular(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    n = len(o["probes"][0][0])
+    def rows(x,y):
+        return [[x[(i-j)%n] for j in range(n)]+[y[i]] for i in range(n)]
+    kernel = linear(rows(*o["probes"][0]),n,p)
+    assert kernel is not None
+    def conv(x):
+        return [sum(kernel[j]*x[(i-j)%n] for j in range(n)) % p for i in range(n)]
+    assert all(conv(x)==y for x,y in o["probes"])
+    raw = []
+    for y in o["target"]:
+        x = linear([[kernel[(i-j)%n] for j in range(n)]+[y[i]] for i in range(n)],n,p)
+        assert x is not None
+        raw.extend(x)
+    while raw and raw[-1] == 0:
+        raw.pop()
+    msg = bytes(raw)
+    assert hashlib.sha256(msg).hexdigest() == o["answer_sha256"]
+    return msg.decode("ascii")
+
+
+def weighted_syntax(c):
+    o = objects(c)["parse.json"]
+    seq,syms = o["terminals"],o["symbols"]
+    dp = {}
+    for i,v in enumerate(seq):
+        for s in syms:
+            dp[i,i+1,s] = (o["leaf_costs"][s][v],f"{s}({v})")
+    for width in range(2,len(seq)+1):
+        for i in range(len(seq)-width+1):
+            j = i+width
+            for parent,left,right,cost in o["rules"]:
+                for k in range(i+1,j):
+                    a,b = dp.get((i,k,left)),dp.get((k,j,right))
+                    if a is None or b is None:
+                        continue
+                    candidate = (a[0]+b[0]+cost,f"{parent}({a[1]},{b[1]})")
+                    key = (i,j,parent)
+                    if key not in dp or candidate < dp[key]:
+                        dp[key] = candidate
+    cost,tree = dp[0,len(seq),o["root"]]
+    return f"{cost}|{tree}"
+
+
+def trellis(c):
+    obs = objects(c)
+    cal,cap = obs["known-experiments.json"],obs["capture.json"]
+    def inputs(bits):
+        h = 0
+        for b in bits:
+            x = (h<<1)|int(b)
+            yield x
+            h = x&15
+    training = [(x,[int(v) for v in t["output"][i*3:i*3+3]])
+                for t in cal["training"] for i,x in enumerate(inputs(t["input"]))]
+    masks,pol = [],[]
+    for j in range(3):
+        _,m,p = min((sum(((x&m).bit_count()&1)^p != y[j] for x,y in training),m,p)
+                    for m in range(1,32) for p in range(2))
+        masks.append(m)
+        pol.append(p)
+    enc = [int(b) for b in cap["encoded"]]
+    dp = {0:(0,"")}
+    for i in range(0,len(enc),3):
+        nxt = {}
+        for h,(cost,path) in dp.items():
+            for b in (0,1):
+                x = (h<<1)|b
+                y = [((x&m).bit_count()&1)^p for m,p in zip(masks,pol)]
+                candidate = (cost+sum(a!=v for a,v in zip(y,enc[i:i+3])),path+str(b))
+                if (x&15) not in nxt or candidate < nxt[x&15]:
+                    nxt[x&15] = candidate
+        dp = nxt
+    bits = dp[0][1][:-cap["tail_bits"]]
+    raw = bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+    assert len(raw) == cap["payload_bytes"] and zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:],"big")
+    return raw[:-4].decode("ascii")+"|"+",".join(map(str,masks))+"|"+"".join(map(str,pol))
+
+
+def labyrinth(c):
+    import heapq
+    o = objects(c)["labyrinth.json"]
+    board = o["rows"]
+    start = next((x,y) for y,row in enumerate(board) for x,ch in enumerate(row) if ch == "S")
+    heap = [(0,"",*start,0,0,0)]
+    seen = set()
+    moves = (("D",0,1),("L",-1,0),("R",1,0),("U",0,-1),("W",0,0))
+    while heap:
+        t,path,x,y,picked,opened,switch = heapq.heappop(heap)
+        key = (x,y,picked,opened,switch,t%5)
+        if key in seen:
+            continue
+        seen.add(key)
+        if board[y][x] == "X":
+            return f"{t}|{path}"
+        for move,dx,dy in moves:
+            xx,yy = x+dx,y+dy
+            if not 0<=yy<len(board) or not 0<=xx<len(board[yy]):
+                continue
+            tile = board[yy][xx]
+            if tile == "#":
+                continue
+            nt = t+(1 if move == "W" or tile != "~" else 3)
+            if nt > o["time_limit"]:
+                continue
+            a,b,s = picked,opened,switch
+            if move != "W":
+                if tile in "abc":
+                    a |= 1 << "abc".index(tile)
+                elif tile in "ABC":
+                    bit = 1 << "ABC".index(tile)
+                    if not b&bit:
+                        if not a&bit:
+                            continue
+                        b |= bit
+                elif tile in "1234":
+                    s ^= 1 << (int(tile)-1)
+                elif tile == "!" and s != 15 or tile == "%" and s&5 != 5 or tile == "?" and nt%5 not in (0,1):
+                    continue
+                elif tile == "X" and (a != 7 or b != 7 or s != 15):
+                    continue
+            heapq.heappush(heap,(nt,path+move,xx,yy,a,b,s))
+    raise ValueError("No labyrinth route")
+
+
+def integer_lifts(c):
+    o = objects(c)["observations.json"]
+    cells = list(map(int,o["terminal"]))
+    for i,j,k in reversed(o["operations"]):
+        assert i != j
+        cells[i] -= k*cells[j]**2
+    ans = ",".join(map(str,cells))
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def textile(c):
+    from collections import Counter
+    obs = objects(c)
+    card,cal = obs["archive-card.json"],obs["codec-calibration.json"]
+    initial = [None]*len(cal["possible_characters"])
+    for r in cal["witnesses"]:
+        initial[r["index"]] = Counter(r["observations"]).most_common(1)[0][0]
+    assert set(initial) == set(cal["possible_characters"])
+    files = []
+    for name,enc in obs.items():
+        if not name.startswith("weaves/"):
+            continue
+        raw = base64.b64decode(enc)
+        if len(raw)<7 or (len(raw)-7)%2:
+            continue
+        crc,size,parent = struct.unpack(">IHB",raw[:7])
+        files.append((crc,size,parent,raw[7:]))
+    for start in (0,1):
+        def walk(i,parent,msg,table):
+            if i == card["parts"]:
+                if parent == card["terminal_crc32"] & 255 and hashlib.sha256(msg).hexdigest() == card["archive_sha256"]:
+                    return msg.decode("ascii")
+                return None
+            for crc,size,tag,stream in files:
+                if tag != parent:
+                    continue
+                mtf = table[:]
+                last = []
+                try:
+                    for count,idx in zip(stream[::2],stream[1::2]):
+                        if not count:
+                            raise ValueError()
+                        for _ in range(count):
+                            val = mtf.pop(idx)
+                            mtf.insert(0,val)
+                            last.append(val)
+                except (IndexError,ValueError):
+                    continue
+                if len(last) != size:
+                    continue
+                order = sorted(range(size),key=lambda j:(last[j],j))
+                lf = [0]*size
+                for a,b in enumerate(order):
+                    lf[b] = a
+                for primary in range(size):
+                    row = primary
+                    plain = bytearray(size)
+                    for j in range(size-1,-1,-1):
+                        plain[j] = last[row]
+                        row = lf[row]
+                    if zlib.crc32(plain) == crc and plain[:3] == f"{i+start:02}|".encode():
+                        result = walk(i+1,crc&255,msg+plain[3:],initial)
+                        if result is not None:
+                            return result
+            return None
+        result = walk(0,0,b"",initial)
+        if result is not None:
+            return result
+    raise ValueError("No textile chain")
+
+
+def parity_coupled(c):
+    import random
+    o = objects(c)["observations.json"]
+    probes = o["probes"]
+    w = 32
+    best = None
+    for first in range(w):
+        perm,constants,score = [first],[0],0
+        for j in range(1,w):
+            s,i,b = max((sum((((x>>first)^(x>>i)^(y>>0)^(y>>j))&1)==b for x,y in probes),i,b)
+                        for i in range(w) if i != first for b in range(2))
+            perm.append(i)
+            constants.append(b)
+            score += s
+        if len(set(perm)) == w and (best is None or score > best[0]):
+            best = score,perm,constants
+    assert best is not None
+    _,perm,constants = best
+    rng = random.Random(33)
+    for _ in range(3000):
+        sample = rng.sample(probes,w+1)
+        common = xor_linear([x|(1<<w)|((y&1)<<(w+1)) for x,y in sample],w+1)
+        if common is not None and sum(((common & (x|(1<<w))).bit_count()&1)!=(y&1) for x,y in probes) <= 17:
+            break
+    else:
+        raise ValueError("No common parity")
+    mask = (common & ((1<<w)-1)) ^ (1<<perm[0])
+    c0 = common>>w&1
+    out = []
+    for y in o["target"]:
+        x = xor_linear([(mask ^ (1<<perm[j])) |
+                        (((y>>j&1)^c0^constants[j])<<w) for j in range(w)],w)
+        assert x is not None
+        out.append(x.to_bytes(4,"little"))
+    raw = b"".join(out).rstrip(b"\0")
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def inventory(c):
+    o = objects(c)["inventory.json"]
+    items = o["items"]
+    n = len(items)
+    mid = n//2
+    goal = tuple(o["class_counts"])
+    def subsets(start,end):
+        def walk(i,m,f,counts,mask):
+            if i == end:
+                yield (m,f,tuple(counts)),mask
+                return
+            yield from walk(i+1,m,f,counts,mask)
+            item = items[i]
+            j = item["class"]
+            if counts[j] < goal[j] and m+item["mass"] <= o["total_mass"] and f+item["flux"] <= o["total_flux"]:
+                nxt = counts[:]
+                nxt[j] += 1
+                yield from walk(i+1,m+item["mass"],f+item["flux"],nxt,mask|(1<<i))
+        yield from walk(start,0,0,[0]*len(goal),0)
+    left = dict(subsets(0,mid))
+    for (m,f,counts),mask in subsets(mid,n):
+        key = (o["total_mass"]-m,o["total_flux"]-f,tuple(a-b for a,b in zip(goal,counts)))
+        if key in left:
+            mask |= left[key]
+            return ",".join(sorted(item["id"] for i,item in enumerate(items) if mask>>i&1))
+    raise ValueError("No inventory subset")
+
+
+def mirrors(c):
+    global P
+    obs = objects(c)
+    bench,mir = obs["bench.json"],obs["mirrors.json"]
+    tests = bench["register_tests"]
+    lo,hi = bench["prime_interval"]
+    def prime(n):
+        return n>=2 and all(n%d for d in range(2,math.isqrt(n)+1))
+    options = [p for p in range(lo,hi+1) if prime(p)]
+    p = max(options,key=lambda p:sum((a*b+d)%p == y for a,b,d,y in tests))
+    assert sum((a*b+d)%p == y for a,b,d,y in tests) == len(tests)-bench["register_faults"]
+    old,P = P,p
+    try:
+        gain,bias = affine(bench["tag_calibration"],p)
+        assert sum((gain*x+bias)%p != y for x,y in bench["tag_calibration"]) == bench["tag_faults"]
+        rows = [((r["tag"]-bias)*pow(gain,-1,p)%p,r["pair"]) for r in mir["rows"]]
+        s = recover([(x,sum(v)%p) for x,v in rows],mir["degree"])
+        q = recover([(x,v[0]*v[1]%p) for x,v in rows],2*mir["degree"])
+        h = sqrtpoly(add(mul(s,s),[4*v%p for v in q],-1))
+        a,b = sorted(([v*pow(2,-1,p)%p for v in add(s,h)],
+                      [v*pow(2,-1,p)%p for v in add(s,h,-1)]))
+        bad = sorted(x for x,v in rows if sorted(v) != sorted((ev(a,x),ev(b,x))))
+        assert len(bad) == mir["corrupted_pairs"]
+        return f"{p},{gain},{bias}|"+"|".join(",".join(map(str,v)) for v in (a,b,bad))
+    finally:
+        P = old
+
+
+def sable(c):
+    from collections import Counter,defaultdict
+    o = objects(c)["parallel-corpus.json"]
+    tenses = ["past","present","future"]
+    perms = list(itertools.permutations(range(3)))
+    def learn(orders):
+        nouns,verbs = defaultdict(Counter),defaultdict(Counter)
+        for ex in o["examples"]:
+            g = ex["gloss"]
+            words = ex["utterance"].split()
+            si,vi,oi = orders[tenses.index(g[5])]
+            if g[0] != "?":
+                nouns[g[0],g[1],"s"][words[si]] += 1
+            if g[3] != "?":
+                nouns[g[3],g[4],"o"][words[oi]] += 1
+            if g[2] != "?":
+                verbs[g[2],g[5]][words[vi]] += 1
+        score = sum(max(v.values()) for v in list(nouns.values())+list(verbs.values()))
+        return score,nouns,verbs
+    orders = max(itertools.product(perms,repeat=3),key=lambda v:learn(v)[0])
+    _,nouns,verbs = learn(orders)
+    noun_lookup = {}
+    for (noun,num,role),words in nouns.items():
+        word = words.most_common(1)[0][0]
+        assert word[:2] == ("qu" if role=="s" else "za")
+        stem = word[2:]
+        assert stem not in noun_lookup or noun_lookup[stem] == (noun,num)
+        noun_lookup[stem] = noun,num
+    verb_lookup = {words.most_common(1)[0][0]:(verb,tense) for (verb,tense),words in verbs.items()}
+    result = []
+    for query in o["queries"]:
+        words = query.split()
+        matches = []
+        for ti,tense in enumerate(tenses):
+            si,vi,oi = orders[ti]
+            if words[si][:2] != "qu" or words[oi][:2] != "za" or words[vi] not in verb_lookup:
+                continue
+            if words[si][2:] not in noun_lookup or words[oi][2:] not in noun_lookup:
+                continue
+            verb,t = verb_lookup[words[vi]]
+            if t != tense:
+                continue
+            subj,snum = noun_lookup[words[si][2:]]
+            obj,onum = noun_lookup[words[oi][2:]]
+            matches.append((subj,snum,verb,obj,onum,tense))
+        assert len(matches) == 1, query
+        result.append("-".join(matches[0]))
+    return "|".join(result)
+
+
+def exponent_ledger(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    logs = {}
+    x = 1
+    for e in range(p-1):
+        logs[x] = e
+        x = x*o["calibration"][0][0] % p
+    exps = [logs[y] for b,y in o["calibration"]]
+    assert all(e%2 for e in exps)
+    raw = bytes(pow(y,pow(exps[j%len(exps)],-1,p-1),p) for j,y in enumerate(o["target"]))
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def salt_mosaic(c):
+    import io
+    import numpy as np
+    from PIL import Image
+    obs = objects(c)
+    card = obs["mural-card.json"]
+    n = card["size"]
+    variants = []
+    for name,enc in obs.items():
+        if not name.startswith("tiles/"):
+            continue
+        ident = name[6:-4]
+        img = np.array(Image.open(io.BytesIO(base64.b64decode(enc)))).astype(np.int16)
+        for k in range(4):
+            a = np.rot90(img,-k)
+            edges = [a[0,1:-1],a[1:-1,-1],a[-1,-2:0:-1],a[-2:0:-1,0]]
+            dark = tuple(bool(np.all(e<=6)) for e in edges)
+            variants.append((ident,k,edges,dark))
+    allowed = {}
+    for i,(_,_,e,_) in enumerate(variants):
+        for side in (1,2):
+            allowed[i,side] = {j for j,(_,_,f,_) in enumerate(variants)
+                                if np.abs(e[side]-f[(side+2)%4][::-1]).sum() <= card["threshold"]}
+    domains = []
+    for y in range(n):
+        for x in range(n):
+            border = (y==0,x==n-1,y==n-1,x==0)
+            domains.append({i for i,(ident,k,e,dark) in enumerate(variants)
+                            if dark == border and (x or y or ident == card["anchor"])})
+    placed = {}
+    def search(used):
+        if len(placed) == n*n:
+            return True
+        choice,opts = None,None
+        for pos in range(n*n):
+            if pos in placed:
+                continue
+            x,y = pos%n,pos//n
+            ds = domains[pos]
+            neighbors = ((pos-n,2) if y else (None,0),
+                         (pos+1,3) if x<n-1 else (None,0),
+                         (pos+n,0) if y<n-1 else (None,0),
+                         (pos-1,1) if x else (None,0))
+            for other,side in neighbors:
+                if other in placed:
+                    idx = placed[other]
+                    if side in (1,2):
+                        ds = ds & allowed[idx,side]
+                    else:
+                        ds = {v for v in ds if idx in allowed[v,(side+2)%4]}
+            ds = {i for i in ds if variants[i][0] not in used}
+            if not ds:
+                return False
+            if opts is None or len(ds)<len(opts):
+                choice,opts = pos,ds
+        for v in sorted(opts):
+            placed[choice] = v
+            if search(used|{variants[v][0]}):
+                return True
+            del placed[choice]
+        return False
+    assert search(set())
+    return ",".join(f"{variants[placed[i]][0]}:{variants[placed[i]][1]}" for i in range(n*n))
+
+
+def signed_road(c):
+    import numpy as np
+    from scipy.optimize import milp,Bounds,LinearConstraint
+    o = objects(c)["observations.json"]
+    edges = o["constraints"]
+    nodes = sorted({v for a,b,d in edges for v in (a,b)})
+    index = {v:i for i,v in enumerate(nodes)}
+    n,m = len(nodes),len(edges)
+    big = 10000
+    A,bounds = np.zeros((2*m,n+m)),np.zeros(2*m)
+    for j,(u,v,d) in enumerate(edges):
+        A[2*j,index[v]],A[2*j,index[u]],A[2*j,n+j] = 1,-1,-big
+        A[2*j+1,index[u]],A[2*j+1,index[v]],A[2*j+1,n+j] = 1,-1,-big
+        bounds[2*j],bounds[2*j+1] = d,-d
+    lo,hi = np.r_[np.full(n,-big//2),np.zeros(m)],np.r_[np.full(n,big//2),np.ones(m)]
+    lo[0] = hi[0] = 0
+    res = milp(np.r_[np.zeros(n),np.ones(m)],integrality=np.ones(n+m),
+               bounds=Bounds(lo,hi),constraints=LinearConstraint(A,-np.inf,bounds))
+    assert res.success and round(res.fun) == 6
+    pos = dict(zip(nodes,np.rint(res.x[:n])))
+    ans = ",".join(sorted(nodes,key=pos.get))
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def unwritten(c):
+    o = objects(c)["parity-card.json"]
+    known = {int(k):int(v) for k,v in o["known"].items()}
+    missing = [i for i in range(o["width"]**2) if i not in known]
+    idx = {v:i for i,v in enumerate(missing)}
+    n = len(missing)
+    equations = []
+    for r in o["parities"]:
+        bits,parity = 0,r["parity"]
+        for v in r["cells"]:
+            if v in known:
+                parity ^= known[v]
+            else:
+                bits ^= 1<<idx[v]
+        equations.append(bits | (parity<<n))
+    sol = xor_linear(equations,n)
+    assert sol is not None
+    known.update({v:sol>>i&1 for i,v in enumerate(missing)})
+    ans = "".join(str(known[i]) for i in range(o["width"]**2))
+    assert zlib.crc32(ans.encode()) == o["checksum"]
+    return ans
+
+
+def phase_mesh(c):
+    from collections import Counter
+    o = objects(c)["phase-mesh.json"]
+    p = o["modulus"]
+    nodes = o["nodes"]
+    anchor,value = o["anchor"]
+    d = {}
+    for r in o["readings"]:
+        d[r["a"],r["b"]] = r["delta"]
+        d[r["b"],r["a"]] = -r["delta"] % p
+    phase = {anchor:value}
+    for b in nodes:
+        if b == anchor:
+            continue
+        votes = Counter((value+d[anchor,j]+d[j,b])%p for j in nodes if j not in (anchor,b))
+        phase[b] = votes.most_common(1)[0][0]
+    bad = sorted(r["id"] for r in o["readings"] if
+                 (phase[r["b"]]-phase[r["a"]])%p != r["delta"])
+    assert len(bad) == o["faults"]
+    return ",".join(str(phase[v]) for v in nodes)+"|"+",".join(bad)
+
+
+def dendrite(c):
+    from collections import defaultdict,Counter
+    o = objects(c)["echo-ranges.json"]
+    leaves = o["leaves"]
+    measurements = defaultdict(Counter)
+    for a,b,h in o["replicates"]:
+        measurements[tuple(sorted((a,b)))][h] += 1
+    pairs = [(counts.most_common(1)[0][0],a,b) for (a,b),counts in measurements.items()]
+    parent = {v:v for v in leaves}
+    members = {v:{v} for v in leaves}
+    def root(v):
+        while parent[v] != v:
+            v = parent[v]
+        return v
+    merges = []
+    for height,a,b in sorted(pairs):
+        a,b = root(a),root(b)
+        if a == b:
+            continue
+        parent[b] = a
+        members[a] |= members[b]
+        merges.append(f"{height}:"+",".join(sorted(members[a])))
+    assert len(merges) == len(leaves)-1
+    return ";".join(merges)
+
+
+def feedback_cell(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    for u,v in itertools.combinations(o["probes"],2):
+        co = linear([list(u[:2])+[u[2]],list(v[:2])+[v[2]]],2,p)
+        if co and all((co[0]*s+co[1]*x)%p == t for s,x,t in o["probes"]):
+            state = o["terminal"]
+            for x in reversed(o["inputs"]):
+                state = (state-co[1]*x)*pow(co[0],-1,p)%p
+            ans = str(state)
+            assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+            return ans
+    raise ValueError("No feedback cell")
+
+
+def feedback_alphabet(c):
+    from collections import Counter
+    o = objects(c)["observations.json"]
+    p = 251
+    best = None
+    for a in range(1,p):
+        for period in range(5,11):
+            votes = [Counter() for _ in range(period)]
+            for msg,enc in o["probes"]:
+                for i in range(1,len(msg)):
+                    votes[i%period][(enc[i]-msg[i]-a*enc[i-1])%p] += 1
+            key = [v.most_common(1)[0][0] for v in votes]
+            score = sum(max(v.values()) for v in votes)
+            if best is None or score > best[0]:
+                best = score,a,period,key
+    _,a,period,key = best
+    iv = (o["probes"][0][1][0]-o["probes"][0][0][0]-key[0])*pow(a,-1,p)%p
+    def encrypt(msg):
+        prev = iv
+        out = []
+        for i,x in enumerate(msg):
+            prev = (x+key[i%period]+a*prev)%p
+            out.append(prev)
+        return out
+    assert sum(x!=y for m,e in o["probes"] for x,y in zip(encrypt(m),e)) == 1
+    prev,plain = iv,[]
+    for i,v in enumerate(o["target"]):
+        plain.append((v-key[i%period]-a*prev)%p)
+        prev = v
+    raw = bytes(plain)
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def affine_transport(c):
+    obs = objects(c)
+    card = obs["card.json"]
+    a,b = affine(card["calibration"],256)
+    assert a%2 and sum((a*x+b)%256 != y for x,y in card["calibration"]) == card["faults"]
+    raw = base64.b64decode(obs["capture.bin"])
+    inv = pow(a,-1,256)
+    prev = card["initial_feedback"]
+    out = bytearray()
+    for y in raw:
+        out.append(((y-b)*inv % 256)^prev)
+        prev = y
+    out = out[:card["size"]]
+    assert hashlib.sha256(out).hexdigest() == card["archive_sha256"]
+    return out[256:304].decode("ascii")
+
+
+def circular_bloom(c):
+    from collections import Counter,defaultdict
+    obs = objects(c)
+    short,bridges = obs["short-reads.json"],obs["paired-reads.json"]["bridges"]
+    trans = str.maketrans("ACGT","TGCA")
+    def rc(s):
+        return s.translate(trans)[::-1]
+    def canon(s):
+        return min(s,rc(s))
+    counts = Counter(map(canon,short["reads"]))
+    mult = {k:round(v/short["nominal_depth"]) for k,v in counts.items()
+            if round(v/short["nominal_depth"])}
+    assert sum(mult.values()) == short["length"]
+    adj = defaultdict(set)
+    for word in mult:
+        for w in (word,rc(word)):
+            adj[w[:-1]].add(w)
+    anchor = short["anchor"]
+    mult[canon(anchor)] -= 1
+    path = [anchor]
+    n,k = short["length"],short["k"]
+    def test(seq):
+        circ = seq+seq[:max(r["start_distance"] for r in bridges)+k]
+        for r in bridges:
+            a,b,d = r["left"],r["right"],r["start_distance"]
+            if not any((circ[i:i+k]==a and circ[i+d:i+d+k]==b) or
+                       (circ[i:i+k]==rc(b) and circ[i+d:i+d+k]==rc(a)) for i in range(n)):
+                return False
+        return True
+    def walk():
+        if len(path) == n:
+            if path[-1][1:] != anchor[:-1]:
+                return None
+            seq = anchor+"".join(w[-1] for w in path[1:])
+            seq = seq[:n]
+            return seq if test(seq) else None
+        for w in adj[path[-1][1:]]:
+            key = canon(w)
+            if mult[key]:
+                mult[key] -= 1
+                path.append(w)
+                result = walk()
+                if result is not None:
+                    return result
+                path.pop()
+                mult[key] += 1
+        return None
+    sys.setrecursionlimit(max(3000,sys.getrecursionlimit()))
+    result = walk()
+    assert result is not None
+    return result
+
+
+def lanes(c):
+    obs = objects(c)
+    card = obs["card.json"]
+    pairs = [(bytes.fromhex(a),bytes.fromhex(b)) for a,b in card["calibration"]]
+    w = card["width"]
+    perm,masks = [],[]
+    for j in range(w):
+        score,i,mask = max((sum((a[i]^m)==b[j] for a,b in pairs),i,m)
+                            for i in range(w) for m in range(256))
+        perm.append(i)
+        masks.append(mask)
+    assert len(set(perm)) == w
+    streams = [base64.b64decode(obs[f"lanes/{j}.bin"]) for j in range(w)]
+    raw = bytearray()
+    for row in zip(*streams):
+        word = [0]*w
+        for j in range(w):
+            word[perm[j]] = row[j]^masks[j]
+        raw.extend(word)
+    raw = raw[:card["size"]]
+    assert hashlib.sha256(raw).hexdigest() == card["archive_sha256"]
+    return raw[256:304].decode("ascii")
+
+
+def nonlinear(c):
+    import random
+    o = objects(c)["logic-samples.json"]
+    w = o["width"]
+    pairs = list(itertools.combinations(range(w),2))
+    n = 1+w+len(pairs)
+    def features(x):
+        v = 1 | (x<<1)
+        for j,(a,b) in enumerate(pairs):
+            v |= (((x>>a)&(x>>b))&1) << (1+w+j)
+        return v
+    samples = [(features(x),y) for x,y in o["examples"]]
+    rng = random.Random(44)
+    co = []
+    for bit in range(w):
+        best,score = None,-1
+        for _ in range(3000):
+            selected = rng.sample(samples,n)
+            v = xor_linear([x|((y>>bit&1)<<n) for x,y in selected],n)
+            if v is None:
+                continue
+            count = sum(((x&v).bit_count()&1)==(y>>bit&1) for x,y in samples)
+            if count > score:
+                best,score = v,count
+            if count >= len(samples)-8:
+                break
+        assert score >= len(samples)-12
+        co.append(best)
+    table = [sum(((features(x)&v).bit_count()&1)<<j for j,v in enumerate(co)) for x in range(256)]
+    assert len(set(table)) == 256
+    inv = {v:i for i,v in enumerate(table)}
+    raw = bytes(inv[y] for y in o["ciphertext"])
+    assert zlib.crc32(raw) == o["crc32"]
+    return raw.decode("ascii")+"|"+bytes(table).hex()
+
+
+def alignment(c):
+    o = objects(c)["alignment.json"]
+    a,b = o["first"],o["second"]
+    n,m = len(a),len(b)
+    dp = [[math.inf]*(m+1) for _ in range(n+1)]
+    dp[n][m] = 0
+    def options(i,j):
+        if i<n:
+            yield "D",i+1,j,o["deletion"][a[i]]
+        if j<m:
+            yield "I",i,j+1,o["insertion"][b[j]]
+        if i<n and j<m:
+            yield "M",i+1,j+1,o["substitution"][a[i]][b[j]]
+    for i in range(n,-1,-1):
+        for j in range(m,-1,-1):
+            if (i,j)!=(n,m):
+                dp[i][j] = min(cost+dp[x][y] for _,x,y,cost in options(i,j))
+    i,j,path = 0,0,""
+    while (i,j)!=(n,m):
+        for op,x,y,cost in options(i,j):
+            if cost+dp[x][y] == dp[i][j]:
+                path += op
+                i,j = x,y
+                break
+    return str(dp[0][0])+"|"+path
+
+
+def numbered(c):
+    global P
+    o = objects(c)["observations.json"]
+    old,P = P,o["p"]
+    try:
+        lookup = {((x*x+17*x+9)%P,(x**3+3*x)%P):x for x in range(1,101)}
+        pts = [(lookup[a,b],y) for a,b,y in o["shares"]]
+        co = recover(pts,11)
+        co += [0]*(12-len(co))
+        ans = ",".join(map(str,co))
+        assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+        return ans
+    finally:
+        P = old
+
+
+def coupled_sensors(c):
+    import random
+    obs = objects(c)
+    cal,A,B = obs["calibration.json"],obs["instrument-a.json"],obs["instrument-b.json"]
+    pairs = cal["feature_pairs"]
+    perm = [max(range(8),key=lambda i:sum(r["canonical"][i]==r["sensor_b"][j] for r in pairs))
+            for j in range(8)]
+    assert len(set(perm)) == 8
+    q = cal["quantum"]
+    def quant(v,g,b):
+        return (g*v+b)//q*q
+    _,gain,bias = max((sum(quant(r["level"],g,b)==r["reading"] for r in cal["gain_calibration"]),g,b)
+                      for g in cal["gain_options"] for b in range(cal["bias_bounds"][0],cal["bias_bounds"][1]+1))
+    assert sum(quant(r["level"],gain,bias)!=r["reading"] for r in cal["gain_calibration"]) == cal["gain_faults"]
+    bfeatures = []
+    for r in B["rows"]:
+        f = [0]*8
+        for j,i in enumerate(perm):
+            f[i] = r["features"][j]
+        bfeatures.append(f)
+    rng = random.Random(61)
+    for _ in range(30000):
+        sel = rng.sample(A["rows"],9)
+        co = linear([[1]+r["features"]+[r["reading"]] for r in sel],9)
+        if co is None:
+            continue
+        co = [v if v <= P//2 else v-P for v in co]
+        if max(map(abs,co)) > 27:
+            continue
+        def model(f):
+            return co[0]+sum(a*b for a,b in zip(co[1:],f))
+        bad_a = [r["id"] for r in A["rows"] if model(r["features"]) != r["reading"]]
+        if len(bad_a) != A["bad_count"]:
+            continue
+        bad_b = [r["id"] for r,f in zip(B["rows"],bfeatures) if quant(model(f),gain,bias) != r["reading"]]
+        if len(bad_b) == B["bad_count"]:
+            return ",".join(map(str,co))+"|"+",".join(map(str,perm))+f"|{gain},{bias}|"+",".join(sorted(bad_a+bad_b))
+    raise ValueError("No coupled model")
+
+
+def sheared(c):
+    obs = objects(c)
+    cal,cap = obs["codebook-calibration.json"],obs["capture.json"]
+    def encode(n):
+        bits = [0]*8
+        for pos,shift in zip((3,5,6,7),(3,2,1,0)):
+            bits[pos] = n>>shift&1
+        for pos in (1,2,4):
+            bits[pos] = sum(bits[i] for i in range(1,8) if i&pos) % 2
+        return bits[1:]
+    perm,pol = [],[]
+    for j in range(7):
+        _,i,p = max((sum((encode(n)[i]^p)==v[j] for n,v in cal["training"]),i,p)
+                    for i in range(7) for p in range(2))
+        perm.append(i)
+        pol.append(p)
+    assert len(set(perm)) == 7
+    tags = {r["tag"]:r["actual_plane"] for r in cal["plane_tags"]}
+    planes = {}
+    for i,tag in enumerate(cap["planes"]):
+        planes[tags[tag]] = list(map(int,cap["bits"][i*cap["word_count"]:(i+1)*cap["word_count"]]))
+    nibbles = []
+    for k in range(cap["word_count"]):
+        bits = [0]*7
+        for j in range(7):
+            bits[perm[j]] = planes[j][k]^pol[j]
+        syndrome = 0
+        for pos,v in enumerate(bits,1):
+            if v:
+                syndrome ^= pos
+        if syndrome:
+            bits[syndrome-1] ^= 1
+        nibbles.append(sum(bits[pos-1]<<shift for pos,shift in zip((3,5,6,7),(3,2,1,0))))
+    raw = bytes((nibbles[i]<<4)|nibbles[i+1] for i in range(0,len(nibbles),2))
+    assert zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:],"big")
+    return raw[:-4].decode("ascii")+"|"+",".join(map(str,perm))+"|"+"".join(map(str,pol))
+
+
+def rotated_bus(c):
+    o = objects(c)["observations.json"]
+    perm,mask = [],[]
+    for j in range(32):
+        _,i,b = max((sum((((x>>i)^(y>>j))&1)==b for x,y in o["probes"]),i,b)
+                    for i in range(32) for b in range(2))
+        perm.append(i)
+        mask.append(b)
+    assert len(set(perm)) == 32
+    raw = b"".join(sum((((y>>j)&1)^mask[j])<<perm[j] for j in range(32)).to_bytes(4,"little")
+                   for y in o["target"]).rstrip(b"\0")
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def latent(c):
+    o = objects(c)["automaton.json"]
+    states = o["states"]
+    dp = {o["start"]:(0,"")}
+    for obs in o["observations"]:
+        dp = {j:min((cost+o["transition_cost"][i][j]+o["emission_cost"][j][obs],path+states[j])
+                    for i,(cost,path) in dp.items()) for j in range(len(states))}
+    cost,path = dp[o["terminal"]]
+    return f"{cost}|{path}"
+
+
+def causal(c):
+    o = objects(c)["chronology.json"]
+    n = len(o["events"])
+    groups = []
+    for g in o["groups"]:
+        ids = sorted(g["members"])
+        opts = []
+        for slots in itertools.permutations(range(n),len(ids)):
+            if sum(slots) == g["slot_sum"] and sum((i+1)*v for i,v in enumerate(slots)) == g["weighted"]:
+                opts.append(dict(zip(ids,slots)))
+        groups.append(opts)
+    groups.sort(key=len)
+    def search(i,pos,used):
+        if i == len(groups):
+            order = sorted(pos,key=pos.get)
+            ans = ",".join(order)
+            return ans if zlib.crc32(ans.encode()) == o["order_crc32"] else None
+        for d in groups[i]:
+            if used.intersection(d.values()):
+                continue
+            nxt = pos | d
+            if any(a in nxt and b in nxt and nxt[a]>=nxt[b] for a,b in o["precedence"]):
+                continue
+            result = search(i+1,nxt,used|set(d.values()))
+            if result:
+                return result
+        return None
+    ans = search(0,{},set())
+    assert ans
+    return ans
+
+
+def mixed_radix(c):
+    o = objects(c)["observations.json"]
+    bases = o["bases"]
+    def digits(v):
+        out = []
+        for b in bases:
+            out.append(v%b)
+            v //= b
+        assert not v
+        return out
+    probes = [(digits(v),d) for v,d in o["probes"]]
+    perm = [next(i for i in range(len(bases)) if all(a[i]==b[j] for a,b in probes))
+            for j in range(len(bases))]
+    assert len(set(perm)) == len(bases)
+    d = [0]*len(bases)
+    for j,i in enumerate(perm):
+        d[i] = o["target"][j]
+    value = 0
+    for v,b in reversed(list(zip(d,bases))):
+        value = value*b+v
+    ans = str(value)
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def residue_mirror(c):
+    o = objects(c)["observations.json"]
+    residues = []
+    for p,s,q,a,b,t2,t3 in o["rows"]:
+        h = modsqrt((s*s-4*q)%p,p)
+        roots = [(s+h)*pow(2,-1,p)%p,(s-h)*pow(2,-1,p)%p]
+        valid = [v for v in roots if (a*v*v+b*v)%p == t2 and (v**3+3*v+5)%p == t3]
+        assert len(valid) == 1
+        residues.append((valid[0],p))
+    x,_ = crt(residues)
+    assert x < 1<<105 and hashlib.sha256(str(x).encode()).hexdigest() == o["answer_sha256"]
+    return str(x)
+
+
+def half_rounds(c):
+    o = objects(c)["observations.json"]
+    f,g = {},{}
+    for x,y in o["probes"]:
+        l,r,lp,rp = x>>4,x&15,y>>4,y&15
+        f[r],g[lp] = l^lp,r^rp
+    assert len(f)==len(g)==16
+    out = []
+    for y in o["target"]:
+        lp,rp = y>>4,y&15
+        r = rp^g[lp]
+        l = lp^f[r]
+        out.append((l<<4)|r)
+    raw = bytes(out)
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def reordered(c):
+    obs = objects(c)
+    card = obs["card.json"]
+    alphabet = card["canonical_alphabet"]
+    mapping = {}
+    for r in card["examples"]:
+        plain = base64.b32encode(bytes.fromhex(r["raw"])).decode().rstrip("=")
+        for a,b in zip(plain,r["encoded"]):
+            assert b not in mapping or mapping[b] == a
+            mapping[b] = a
+    records = {}
+    for r in obs["records.json"]:
+        if zlib.crc32(r["content"].encode()) == r["crc32"]:
+            records[r["order"]] = r["content"]
+    text = "".join(mapping[ch] for i in sorted(records) for ch in records[i])
+    raw = base64.b32decode(text+"="*((-len(text))%8))[:card["size"]]
+    assert hashlib.sha256(raw).hexdigest() == card["archive_sha256"]
+    return raw[256:304].decode("ascii")
+
+
+def sparse_quadratic(c):
+    import random
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    pairs = list(itertools.combinations(range(7),2))
+    def features(x):
+        return [1]+x+[x[i]*x[j]%p for i,j in pairs]
+    rows = [(features(x),y) for x,y in o["probes"]]
+    n = len(rows[0][0])
+    rng = random.Random(70)
+    for _ in range(10000):
+        sample = rng.sample(rows,n)
+        co = linear([x+[y] for x,y in sample],n,p)
+        if co is None or sum(bool(v) for v in co[8:]) != 8:
+            continue
+        if sum(sum(a*b for a,b in zip(x,co)) % p == y for x,y in rows) != len(rows)-18:
+            continue
+        ans = ",".join(map(str,co))
+        if hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]:
+            return ans
+    raise ValueError("No sparse quadratic")
+
+
+def scarred(c):
+    o = objects(c)["inscriptions.json"]
+    alphabet,n = o["alphabet"],o["original_length"]
+    def distance(a,b):
+        row = list(range(len(b)+1))
+        for i,x in enumerate(a,1):
+            nxt = [i]
+            for j,y in enumerate(b,1):
+                nxt.append(min(nxt[-1]+1,row[j]+1,row[j-1]+(x!=y)))
+            row = nxt
+        return row[-1]
+    out = []
+    for r in sorted(o["records"],key=lambda r:r["index"]):
+        word = r["copies"][0]
+        if len(word)==n+1:
+            bases = {word[:i]+word[i+1:] for i in range(len(word))}
+        else:
+            assert len(word)==n-1
+            bases = {word[:i]+ch+word[i:] for i in range(n) for ch in alphabet}
+        found = set()
+        for base in bases:
+            for i,ch in itertools.product(range(n),alphabet):
+                candidate = base[:i]+ch+base[i+1:]
+                if zlib.crc32(candidate.encode()) == r["crc32"]:
+                    found.add(candidate)
+        valid = [s for s in found if all(distance(s,v)<=2 for v in r["copies"])]
+        assert len(valid)==1
+        out.append(valid[0])
+    return "".join(out)
+
+
+def cages(c):
+    import numpy as np
+    from scipy.optimize import milp,Bounds,LinearConstraint
+    from scipy.sparse import lil_matrix
+    o = objects(c)["cages.json"]
+    n = o["size"]
+    equations = []
+    def add_eq(terms,total):
+        equations.append((terms,total))
+    def var(cell,d):
+        return cell*n+d
+    for cell in range(n*n):
+        add_eq([(var(cell,d),1) for d in range(n)],1)
+    for i in range(n):
+        for d in range(n):
+            add_eq([(var(i*n+j,d),1) for j in range(n)],1)
+            add_eq([(var(j*n+i,d),1) for j in range(n)],1)
+    for cage in o["cages"]:
+        add_eq([(var(cell,d),d+1) for cell in cage["cells"] for d in range(n)],cage["sum"])
+    for cell,d in o["givens"]:
+        add_eq([(var(cell,d-1),1)],1)
+    A = lil_matrix((len(equations),n**3))
+    b = []
+    for i,(terms,total) in enumerate(equations):
+        for j,v in terms:
+            A[i,j] = v
+        b.append(total)
+    res = milp(np.zeros(n**3),integrality=np.ones(n**3),bounds=Bounds(0,1),
+               constraints=LinearConstraint(A.tocsr(),b,b))
+    assert res.success
+    vals = np.rint(res.x).astype(int).reshape(n*n,n)
+    return "".join(str(int(row.argmax())+1) for row in vals)
+
+
+def drifted(c):
+    from collections import defaultdict
+    o = objects(c)["observations.json"]
+    points = defaultdict(list)
+    for channel,t,y in o["tie_points"]:
+        points[channel].append((t,y))
+    models = {}
+    for channel,rows in points.items():
+        best = None
+        for sample in itertools.combinations(rows,3):
+            co = fraction_linear([[t*t,t,1,y] for t,y in sample],3)
+            if co is None or co[0]<=0 or any(v.denominator != 1 for v in co):
+                continue
+            co = tuple(map(int,co))
+            score = sum(co[0]*t*t+co[1]*t+co[2]==y for t,y in rows)
+            if best is None or score > best[0]:
+                best = score,co
+                if score == len(rows):
+                    break
+        assert best
+        models[channel] = best[1]
+    result = []
+    for channel,y in o["targets"]:
+        a,b,d = models[channel]
+        disc = b*b-4*a*(d-y)
+        root = math.isqrt(disc)
+        assert root*root == disc
+        valid = {v//(2*a) for v in (-b+root,-b-root) if v%(2*a)==0 and 0<=v//(2*a)<100000}
+        assert len(valid)==1
+        result.append(valid.pop())
+    ans = ",".join(map(str,result))
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def mutual(c):
+    o = objects(c)["preferences.json"]
+    left,right,cost = o["left_preferences"],o["right_preferences"],o["costs"]
+    n = len(left)
+    lr = [{v:i for i,v in enumerate(row)} for row in left]
+    rr = [{v:i for i,v in enumerate(row)} for row in right]
+    best = None
+    for perm in itertools.permutations(range(n)):
+        val = sum(cost[i][perm[i]] for i in range(n))
+        if best is not None and val > best[0]:
+            continue
+        inverse = [0]*n
+        for i,j in enumerate(perm):
+            inverse[j] = i
+        if any(lr[i][j] < lr[i][perm[i]] and rr[j][i] < rr[j][inverse[j]]
+               for i in range(n) for j in range(n)):
+            continue
+        if best is None or (val,perm) < best:
+            best = val,perm
+    return str(best[0])+"|"+",".join(map(str,best[1]))
+
+
+def postfix(c):
+    o = objects(c)["experiments.json"]
+    tags = sorted(o["operators"])
+    names = ("ADD","SUB","MUL","XOR","ROL","MIX")
+    def run(expr,ops):
+        stack = []
+        for t in expr:
+            if isinstance(t,int):
+                stack.append(t)
+                continue
+            b,a = stack.pop(),stack.pop()
+            op = ops[t]
+            if op == "ADD": v = a+b
+            elif op == "SUB": v = a-b
+            elif op == "MUL": v = a*b
+            elif op == "XOR": v = a^b
+            elif op == "ROL":
+                k = b%8
+                v = (a<<k)|(a>>(8-k))
+            else: v = 3*a+5*b
+            stack.append(v&255)
+        assert len(stack)==1
+        return stack[0]
+    for perm in itertools.permutations(names):
+        ops = dict(zip(tags,perm))
+        if sum(run(r["expression"],ops)!=r["result"] for r in o["calibration"]) == o["faults"]:
+            raw = bytes(run(expr,ops) for expr in o["program"])
+            if zlib.crc32(raw)==o["crc32"]:
+                return raw.decode("ascii")+"|"+",".join(f"{t}:{ops[t]}" for t in tags)
+    raise ValueError("No postfix semantics")
+
+
+def placement(c):
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+    from functools import lru_cache
+    o = objects(c)["placement.json"]
+    n = len(o["sites"])
+    dist = np.array(o["distance"],dtype=np.int64)
+    inter = np.array(o["interaction"],dtype=np.int64)
+    cost = np.array([[10**8 if x is None else x for x in row] for row in o["placement"]],dtype=np.int64)
+    # High interaction degree first makes the assignment bound more useful.
+    order = sorted(range(n),key=lambda i:-sum(inter[i]))
+    cost,inter = cost[order],inter[order][:,order]
+    @lru_cache(None)
+    def extra(depth,mask):
+        sites = [s for s in range(n) if mask>>s&1]
+        out = np.zeros((n-depth,n-depth),dtype=np.int64)
+        for a,i in enumerate(range(depth,n)):
+            weights = sorted((int(inter[i,j]) for j in range(depth,n) if j!=i),reverse=True)
+            for b,s in enumerate(sites):
+                ds = sorted(int(dist[s,t]) for t in sites if t!=s)
+                out[a,b] = sum(x*y for x,y in zip(weights,ds))
+        return sites,out
+    best,solution = math.inf,None
+    def visit(depth,mask,total,assigned):
+        nonlocal best,solution
+        if depth==n:
+            if total < best:
+                best,solution = total,assigned[:]
+            return
+        sites,lower = extra(depth,mask)
+        unary = cost[depth:,sites].copy()
+        for j,s in enumerate(assigned):
+            unary += inter[depth:,j,None]*dist[s,sites][None,:]
+        # Each remaining interaction is counted twice in the bound.
+        mat = 2*unary+lower
+        ri,ci = linear_sum_assignment(mat)
+        if 2*total+int(mat[ri,ci].sum()) >= 2*best:
+            return
+        for j in sorted(range(len(sites)),key=lambda j: int(mat[0,j])):
+            s = sites[j]
+            addcost = int(unary[0,j])
+            if addcost >= 10**8 or total+addcost >= best:
+                continue
+            visit(depth+1,mask^(1<<s),total+addcost,assigned+[s])
+    visit(0,(1<<n)-1,0,[])
+    assert solution is not None
+    canonical = [0]*n
+    for i,s in zip(order,solution):
+        canonical[i] = s
+    return ",".join(map(str,canonical))+"|"+str(best)
+
+
+def extension_bus(c):
+    import random
+    o = objects(c)["observations.json"]
+    def product(a,b):
+        v = 0
+        while b:
+            if b&1: v ^= a
+            a = (a<<1) ^ (0x11b if a&128 else 0)
+            b >>= 1
+        return v
+    def inverse(a):
+        if not a: raise ValueError("zero")
+        v = 1
+        for _ in range(254): v = product(v,a)
+        return v
+    def solve(rows,n):
+        a = [r[:] for r in rows]
+        for j in range(n):
+            t = next((i for i in range(j,len(a)) if a[i][j]),None)
+            if t is None: return None
+            a[j],a[t] = a[t],a[j]
+            inv = inverse(a[j][j])
+            a[j] = [product(v,inv) for v in a[j]]
+            for i in range(len(a)):
+                if i!=j and a[i][j]:
+                    v = a[i][j]
+                    a[i] = [u^product(v,w) for u,w in zip(a[i],a[j])]
+        if any(not any(r[:n]) and r[n] for r in a): return None
+        return [a[i][n] for i in range(n)]
+    def dot(a,b):
+        v = 0
+        for x,y in zip(a,b): v ^= product(x,y)
+        return v
+    n = len(o["target"][0])
+    rng = random.Random(82)
+    co = []
+    for j in range(n):
+        for _ in range(3000):
+            v = solve([x+[1,y[j]] for x,y in rng.sample(o["probes"],n+1)],n+1)
+            if v and sum(dot(v,x+[1])==y[j] for x,y in o["probes"]) >= len(o["probes"])-11:
+                co.append(v)
+                break
+        else: raise ValueError("No field row")
+    raw = []
+    for y in o["target"]:
+        x = solve([v[:-1]+[y[j]^v[-1]] for j,v in enumerate(co)],n)
+        assert x is not None
+        raw.extend(x)
+    raw = bytes(raw).rstrip(b"\0")
+    assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+    return raw.decode("ascii")
+
+
+def telegraph(c):
+    o = objects(c)["telegraph.json"]
+    bits = o["transmitted_bits"]
+    windows = o["burst_windows"]
+    missing = sorted(k for k,v in o["partial_lengths"].items() if v is None)
+    assert len(missing)==4
+    def decode(stream,table):
+        lanes = o["lanes"]
+        chunks,at = [],0
+        for j in range(lanes):
+            count = len(range(j,len(stream),lanes))
+            chunks.append(stream[at:at+count]); at += count
+        raw = [chunks[i%lanes][i//lanes] for i in range(len(stream))]
+        code = ""
+        out = []
+        for b in raw:
+            code += b
+            if code in table:
+                out.append(table[code]); code = ""
+        if code: return None
+        return "".join(out)
+    choices = [[(s,l) for l in o["burst_lengths"] for s in range(a,b-l+1)] for a,b in windows]
+    for lens in set(itertools.permutations(o["erased_length_multiset"])):
+        lengths = o["partial_lengths"] | dict(zip(missing,lens))
+        ordered = sorted(lengths,key=lambda k:(lengths[k],ord(k)))
+        table,code,last = {},0,0
+        for ch in ordered:
+            n = lengths[ch]
+            code <<= n-last
+            table[f"{code:0{n}b}"] = ch
+            code += 1
+            last = n
+        for bursts in itertools.product(*choices):
+            stream = list(bits)
+            for s,l in bursts:
+                for i in range(s,s+l): stream[i] = "1" if stream[i]=="0" else "0"
+            msg = decode(stream,table)
+            if msg is not None and len(msg)==o["plaintext_length"] and zlib.crc32(msg.encode())==o["crc32"]:
+                return msg+"|"+",".join(f"{s}:{l}" for s,l in bursts)+"|"+",".join(f"{k}:{v}" for k,v in sorted(zip(missing,lens)))
+    raise ValueError("No telegraph decode")
+
+
+def serial_operators(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    from collections import defaultdict
+    rows = defaultdict(list)
+    for tag,x,y in o["probes"]: rows[tag].append((x,y))
+    maps = {tag:affine(pts,p) for tag,pts in rows.items()}
+    assert all(all((a*x+b)%p==y for x,y in rows[tag]) for tag,(a,b) in maps.items())
+    x = o["terminal"]
+    for tag in reversed(o["program"]):
+        a,b = maps[tag]
+        x = (x-b)*pow(a,-1,p)%p
+    ans = str(x)
+    assert hashlib.sha256(ans.encode()).hexdigest() == o["answer_sha256"]
+    return ans
+
+
+def projective(c):
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    inf = p
+    def vec(x):
+        return (1,0) if x==inf else (x,1)
+    def eq(x,y):
+        xn,xd = vec(x); yn,yd = vec(y)
+        return [yd*xn,yd*xd,-yn*xn,-yn*xd]
+    def apply(co,x):
+        a,b,c,d = co
+        xn,xd = vec(x)
+        u,v = (a*xn+b*xd)%p,(c*xn+d*xd)%p
+        return u*pow(v,-1,p)%p if v else inf
+    for sample in itertools.combinations(o["probes"],3):
+        rows = [eq(x,y) for x,y in sample]
+        for fixed in range(4):
+            rest = [i for i in range(4) if i!=fixed]
+            sol = linear([[r[i] for i in rest]+[-r[fixed]] for r in rows],3,p)
+            if sol is None: continue
+            co = [0]*4
+            co[fixed] = 1
+            for i,v in zip(rest,sol): co[i] = v
+            if (co[0]*co[3]-co[1]*co[2])%p == 0: continue
+            if sum(apply(co,x)==y for x,y in o["probes"]) < len(o["probes"])-9: continue
+            inv = [co[3],-co[1],-co[2],co[0]]
+            raw = bytes(apply(inv,y) for y in o["target"])
+            assert hashlib.sha256(raw).hexdigest() == o["answer_sha256"]
+            return raw.decode("ascii")
+    raise ValueError("No projective map")
+
+
+def seating(c):
+    o = objects(c)["seating.json"]
+    names = o["names"]
+    pos = {}
+    def valid():
+        for r in o["constraints"]:
+            if r["a"] not in pos or r["b"] not in pos: continue
+            a,b = pos[r["a"]],pos[r["b"]]
+            d,v,k = abs(a-b),r["value"],r["kind"]
+            if (k=="distance" and d!=v or k=="before" and not a<b or
+                k=="parity" and d%2!=v or k=="gap" and d<v):
+                return False
+        return True
+    degree = {v:sum(v in (r["a"],r["b"]) for r in o["constraints"]) for v in names}
+    order = sorted(names,key=lambda v:-degree[v])
+    def search(i,free):
+        if i==len(order):
+            return ",".join(sorted(names,key=pos.get))
+        for slot in free:
+            pos[order[i]] = slot
+            if valid():
+                ans = search(i+1,free-{slot})
+                if ans: return ans
+            del pos[order[i]]
+        return None
+    ans = search(0,set(range(len(names))))
+    assert ans
+    return ans
+
+
+def fracture(c):
+    o = objects(c)["polygon.json"]
+    n,weights = o["vertices"],o["diagonal_cost"]
+    dp = {(i,i+1):(0,()) for i in range(n-1)}
+    def edge(a,b):
+        if b==a+1 or (a,b)==(0,n-1): return 0,()
+        return weights[a][b],((a,b),)
+    for length in range(2,n):
+        for i in range(n-length):
+            j = i+length
+            candidates = []
+            for k in range(i+1,j):
+                a,b = dp[i,k],dp[k,j]
+                u,v = edge(i,k),edge(k,j)
+                candidates.append((a[0]+b[0]+u[0]+v[0],tuple(sorted(a[1]+b[1]+u[1]+v[1]))))
+            dp[i,j] = min(candidates)
+    cost,edges = dp[0,n-1]
+    assert len(edges)==n-3
+    return str(cost)+"|"+",".join(f"{a}-{b}" for a,b in edges)
+
+
+def fractional_press(c):
+    o = objects(c)["press.json"]
+    num,den = int(o["tag_hex"],16),1<<o["denominator_power"]
+    total = sum(o["weights"])
+    out = []
+    for _ in range(o["length"]):
+        slot = num*total//den
+        cum = 0
+        for ch,w in zip(o["alphabet"],o["weights"]):
+            if slot < cum+w:
+                out.append(ch)
+                num = num*total-cum*den
+                den *= w
+                break
+            cum += w
+        else: raise ValueError("Invalid press interval")
+    raw = "".join(out)
+    assert zlib.crc32(raw.encode()) == o["crc32"]
+    return raw
+
+
+def quiet_carrier(c):
+    import numpy as np
+    obs = objects(c)
+    o = obs["receiver.json"]
+    capture = np.frombuffer(base64.b64decode(obs["capture.i16"]),dtype="<i2").astype(np.int64)
+    pilot = np.frombuffer(base64.b64decode(obs["pilot.i16"]),dtype="<i2")
+    changes = np.flatnonzero(np.sign(pilot[1:]) != np.sign(pilot[:-1]))+1
+    lengths = np.diff(np.r_[0,changes,len(pilot)])
+    base = int(min(lengths))
+    extra = np.flatnonzero(lengths==base+1)+1
+    periods = [p for p in o["extra_period_candidates"] if all(v%p==0 for v in extra)]
+    assert base in o["base_candidates"] and len(periods)==1
+    period = periods[0]
+    sync = np.array([1 if b=="1" else -1 for b in o["sync"]],dtype=np.int64)
+    def timing(chips):
+        return np.arange(chips+1)*base+np.arange(chips+1)//period
+    sync_edges = timing(len(sync)*31)
+    candidates = []
+    for ci,code in enumerate(o["chip_candidates"]):
+        chips = (sync[:,None]*np.array(code)[None,:]).ravel()
+        template = np.repeat(chips,np.diff(sync_edges))
+        lo,hi = o["start_interval"]
+        scores = np.correlate(capture[lo:hi+len(template)],template,mode="valid")
+        candidates.extend((abs(int(v)),lo+i,ci,1 if v>=0 else -1) for i,v in enumerate(scores))
+    edges = timing((len(sync)+o["payload_bytes"]*2*7)*31)
+    for _,start,ci,pol in sorted(candidates,reverse=True)[:200]:
+        if start+edges[-1] > len(capture): continue
+        samples = capture[start:start+edges[-1]]
+        chip_sums = np.add.reduceat(samples,edges[:-1]).reshape(-1,31)
+        values = chip_sums @ np.array(o["chip_candidates"][ci]) * pol
+        bits = (values>0).astype(int)[len(sync):]
+        words = bits.reshape(7,-1).T
+        nibbles = []
+        for word in words:
+            word = word.copy()
+            syn = 0
+            for i,v in enumerate(word,1):
+                if v: syn ^= i
+            if syn: word[syn-1] ^= 1
+            nibbles.append(sum(int(word[p-1])<<s for p,s in zip((3,5,6,7),(3,2,1,0))))
+        raw = bytes((nibbles[i]<<4)|nibbles[i+1] for i in range(0,len(nibbles),2))
+        if zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:],"big"):
+            return raw[:-4].decode("ascii")
+    raise ValueError("No carrier frame")
+
+
+def root_register(c):
+    import numpy as np
+    o = objects(c)["observations.json"]
+    p = o["p"]
+    x = np.arange(p,dtype=np.int64)
+    y = np.zeros(p,dtype=np.int64)
+    for v in reversed(o["coefficients"]):
+        y = (y*x+v)%p
+    roots = np.flatnonzero(y==0).tolist()
+    assert len(roots)==9
+    ans = ",".join(map(str,roots))
+    assert hashlib.sha256(ans.encode()).hexdigest()==o["answer_sha256"]
+    return ans
+
+
+def sealed_cargo(c):
+    from functools import lru_cache
+    o = objects(c)["cargo.json"]
+    weights = o["weights"]
+    n = len(weights)
+    forbidden = [(1<<a)|(1<<b) for a,b in o["incompatibilities"]]
+    feasible = {}
+    for mask in range(1,1<<n):
+        if any(mask&f==f for f in forbidden): continue
+        ids = tuple(i for i in range(n) if mask>>i&1)
+        if sum(weights[i] for i in ids)<=o["capacity"]:
+            feasible[mask] = ids
+    by_first = [[] for _ in range(n)]
+    for mask,ids in feasible.items():
+        by_first[ids[0]].append((mask,ids))
+    @lru_cache(None)
+    def solve(mask):
+        if not mask: return ()
+        first = (mask & -mask).bit_length()-1
+        best = None
+        for subset,ids in by_first[first]:
+            if subset&mask!=subset: continue
+            rest = solve(mask^subset)
+            candidate = (ids,)+rest
+            if best is None or (len(candidate),candidate)<(len(best),best):
+                best = candidate
+        return best
+    ans = solve((1<<n)-1)
+    return str(len(ans))+"|"+";".join(",".join(map(str,v)) for v in ans)
+
+
+SOLVERS = {"Differential Stream": differential, "Residue Chronicle": residue,
+           "State Bus": state_bus, "Network Projection": network,
+           "Split Codeword": split_codeword, "Adjacent Powers": adjacent_powers,
+           "Black Pendulum: Phantom Clock": pendulum, "Stripe Morgue": stripe,
+           "Transposed Bitplanes": bitplanes, "Reversible Loom": loom,
+           "Subset Transcript": subset, "Overlapping Export": overlapping,
+           "Glass Orchard: False Plates": glass, "Matching Vault": matching,
+           "Composite Register": composite, "Resonance Kernel": resonance,
+           "State Echo": state_echo, "Orphan Recurrence": orphan,
+           "Column Cipher": column_cipher, "Threefold Budget": budget,
+           "Erased Stripes": erased_stripes, "Parity Cathedral: Twin Choirs": parity_cathedral,
+           "Calibration Film": calibration_film, "Reservoir Relay": reservoir,
+           "Projection Calc": projection, "Unglossed Register": unglossed,
+           "Interaction Ghost": interaction, "Frozen Recurrence": frozen,
+           "Archive of Echoes: Broken Directory": broken_directory, "Rational Refraction": rational,
+           "Interference Spectrum": spectrum, "Binary Lattice": binary_lattice,
+           "Clockwork Oracle: Scrambled Register Bus": clockwork, "Balanced Severance": severance,
+           "Congruence Matrix": congruence, "Packed Oracle": packed_oracle,
+           "Triangular Function": triangular, "Carry Cipher": carry,
+           "Prism Matrix": prism, "Composite-Ring Cipher": composite_ring,
+           "Polyform Foundry": polyform, "Perspective Survey": perspective,
+           "Circular Multiplication": circular, "Weighted Syntax": weighted_syntax,
+           "Trellis Echo": trellis, "Locked Circuit: Clockwork Labyrinth": labyrinth,
+           "Integer Lifts": integer_lifts, "Textile Codec": textile,
+           "Parity-Coupled Permutation": parity_coupled, "Twofold Inventory": inventory,
+           "Field of Mirrors": mirrors, "Sable Grammar: Fractured Dialects": sable,
+           "Exponent Ledger": exponent_ledger, "Mosaic of Salt: Damaged Tesserae": salt_mosaic,
+           "Signed Road Register": signed_road, "Unwritten Parities": unwritten,
+           "Phase Mesh": phase_mesh, "Hidden Dendrite": dendrite,
+           "Feedback Cell": feedback_cell, "Feedback Alphabet": feedback_alphabet,
+           "Circular Bloom: Repeated Islands": circular_bloom, "Affine Transport": affine_transport,
+           "Lane Permutation": lanes, "Nonlinear Parity": nonlinear,
+           "Sequence Alignment": alignment, "Numbered Shares": numbered,
+           "Ghost Instrument: Coupled Sensors": coupled_sensors, "Sheared Codebook": sheared,
+           "Rotated Bit Bus": rotated_bus, "Latent Channel": latent,
+           "Causal Order": causal, "Mixed Radix": mixed_radix,
+           "Residue Mirror": residue_mirror, "Two Half-Rounds": half_rounds,
+           "Reordered Alphabet": reordered, "Sparse Quadratic Instrument": sparse_quadratic,
+           "Scarred Inscription": scarred, "Cipher Cages": cages,
+           "Drifted Public Clocks": drifted, "Mutual Preference": mutual,
+           "Postfix Scriptorium": postfix, "Coupled Placement": placement,
+           "Extension Field Bus": extension_bus, "Broken Telegraph: Lost Codebook": telegraph,
+           "Serial Operators": serial_operators, "Projective Alphabet": projective,
+           "Quiet Carrier: Overlapping Frames": quiet_carrier, "Fractional Press": fractional_press,
+           "Root Register": root_register, "Sealed Cargo": sealed_cargo,
+           "Fragmented Seating": seating, "Fracture Plane": fracture,
+           "Serpentine Film": serpentine, "Ivory Mosaic: Missing Runs": mosaic}
+
+
+def main():
+    data = json.loads((ROOT/"Obsidian_Lattice.json").read_text(encoding="utf-8-sig"))
+    previous = dispatch(data)
+    print("Dispatch:", previous, flush=True)
+    work = ROOT/".obsidian_work"
+    work.mkdir(exist_ok=True)
+    for i, entry in enumerate(data["archive"]["entries"], 1):
+        ct = bytes.fromhex(entry)
+        key = hashlib.shake_256(b"OL"+i.to_bytes(4,"big")+previous.encode()).digest(len(ct))
+        plain = zlib.decompress(bytes(a^b for a,b in zip(ct,key)))
+        if i == len(data["archive"]["entries"]):
+            flag = plain.decode("utf-8")
+            assert flag.startswith("BYPASS_CTF{") and flag.endswith("}")
+            print("FLAG:", flag, flush=True)
+            return
+        folio = json.loads(plain)
+        assert folio["folio"] == i
+        (work/f"{i:02}.json").write_text(json.dumps(folio, indent=2), encoding="utf-8")
+        cache = work/f"{i:02}.answers.txt"
+        if "--resume" in sys.argv and cache.exists():
+            previous = cache.read_text(encoding="utf-8")
+            continue
+        answers = []
+        for c in folio["cryptograms"]:
+            name = c["record"]
+            if name not in SOLVERS:
+                print("Need solver:", i, name, flush=True)
+                return
+            answer = SOLVERS[name](c)
+            answers.append(answer)
+            print(i, name, "OK", len(answer), flush=True)
+        previous = "\n".join(answers)
+        cache.write_text(previous, encoding="utf-8")
+    print("FLAG:", previous, flush=True)
+
+
+if __name__ == "__main__":
+    main()
+

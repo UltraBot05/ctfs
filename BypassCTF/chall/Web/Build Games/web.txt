@@ -1,0 +1,10 @@
+Build Games
+100
+Author: devjr
+🎮 Build Games is our brand-new browser arcade — sign in, climb the leaderboard, and play.
+
+Demo account: priya / priya123
+
+Flag format: BYPASS_CTF{...}
+
+http://20.207.193.56:8081

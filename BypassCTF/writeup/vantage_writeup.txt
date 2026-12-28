@@ -1,0 +1,214 @@
+# VANTAGE — Cryptography Writeup
+
+**CTF:** BYPASS CTF  
+**Challenge:** VANTAGE  
+**Category:** Cryptography  
+**Points:** 200  
+**Author:** devjr  
+**Files:** `cipher.py` and `output.txt`
+
+## TL;DR
+
+The challenge calls VANTAGE a 128-bit block cipher with an S-box, an MDS diffusion layer and ten rounds. That sounds intimidating, but its S-box is made entirely out of **linear operations**. So the whole block cipher is an affine transformation, even after ten rounds.
+
+Since the ciphertext was generated in counter (CTR) mode and we know the first 16 plaintext bytes (`vantage-markets:`), we can recover one keystream block and calculate all the other ones. We never need to find the secret key.
+
+**Flag:**
+
+```text
+BYPASS_CTF{4ff1n3_c1ph3r_f4k3_sb0x_l1n34r_br34k_129_qu3r13s}
+```
+
+## 1. Checking what we have
+
+The challenge comes with two files:
+
+- `cipher.py` describes how the cipher works.
+- `output.txt` contains a 12-byte nonce and ciphertext in hexadecimal.
+
+The problem also gives away the exact first 16 plaintext bytes:
+
+```text
+vantage-markets:
+```
+
+Start by reading the files:
+
+```bash
+cat output.txt
+sed -n '1,160p' cipher.py
+```
+
+In `cipher.py`, the most important part is the keystream generation:
+
+```python
+def keystream_block(master, nonce, ctr):
+    blk = bytes(nonce[:12]) + ctr.to_bytes(4, "big")
+    return encrypt_block(master, blk)
+
+
+def encrypt(master, nonce, data):
+    out = bytearray()
+    for i in range(0, len(data), 16):
+        ks = keystream_block(master, nonce, i // 16)
+        chunk = data[i:i+16]
+        out += bytes(chunk[j] ^ ks[j] for j in range(len(chunk)))
+    return bytes(out)
+```
+
+This is essentially CTR mode: encrypt a nonce followed by a counter to get 16 keystream bytes, then XOR those bytes with the message. To decrypt, XOR with the same keystream.
+
+The tricky part is that we don't know `master`, the 16-byte secret key.
+
+## 2. The "S-box" is the actual vulnerability
+
+I looked at how the S-box is constructed:
+
+```python
+SBOX = [_rotl8(gmul(x, 0x03), 1) for x in range(256)]
+```
+
+The name makes it sound like an AES S-box, but it isn't. It takes a byte, multiplies it by a fixed value in GF(2^8), and rotates the result left by one bit.
+
+Both of those operations are **linear with respect to XOR**:
+
+```text
+SBOX(a XOR b) = SBOX(a) XOR SBOX(b)
+```
+
+That's a huge problem for a cipher. A good S-box is supposed to introduce nonlinearity, so that the cipher cannot be expressed as a simple linear function.
+
+The other building blocks don't fix this:
+
+- The MDS / MixColumns step is linear over GF(2^8).
+- XORing a round key adds a constant (an affine shift).
+- Repeating linear and affine steps still gives an affine transformation.
+
+So, for **any fixed master key**, the entire ten-round block cipher can be written as:
+
+```text
+E_key(x) = L(x) XOR B_key
+```
+
+`L(x)` is the publicly known linear part, while `B_key` is an unknown key-dependent constant.
+
+We don't even have to calculate `L` directly. We can use the supplied encryption code with an all-zero key to calculate *differences* between inputs.
+
+## 3. Remove the unknown key
+
+Consider any two 16-byte counter blocks, `x` and `y`. Their encrypted outputs are:
+
+```text
+E_key(x) = L(x) XOR B_key
+E_key(y) = L(y) XOR B_key
+```
+
+XOR them together and `B_key` disappears:
+
+```text
+E_key(x) XOR E_key(y) = L(x) XOR L(y)
+```
+
+The same XOR difference works for **every** key, including a zero key:
+
+```text
+E_key(x) XOR E_key(y) = E_zero(x) XOR E_zero(y)
+```
+
+This gives us a practical shortcut:
+
+1. Recover the first keystream block by XORing the known header with the first 16 ciphertext bytes.
+2. Run the provided `cipher.py` functions using a fake, all-zero key for counter 0 and counter `i`.
+3. XOR those two fake-key keystream blocks to get the actual keystream *difference*.
+4. XOR that difference with the known first keystream block to reconstruct the real keystream for counter `i`.
+5. XOR each ciphertext block with its reconstructed keystream to decrypt the message.
+
+The key never enters the calculation.
+
+## 4. Complete solver (copy-paste ready)
+
+Save the following as `vantage_solve.py` **in the same folder** as the original `cipher.py` and `output.txt`. This is the complete solver — nothing has been omitted, and it uses only Python's standard library plus the provided cipher specification.
+
+```python
+#!/usr/bin/env python3
+"""VANTAGE CTF solver: known 16-byte header, no key recovery needed.
+
+Place this file next to cipher.py and output.txt, then run:
+    python3 vantage_solve.py
+"""
+
+from pathlib import Path
+import importlib.util
+import re
+
+ROOT = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("vantage_cipher", ROOT / "cipher.py")
+vantage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vantage)
+
+capture = (ROOT / "output.txt").read_text()
+nonce = bytes.fromhex(re.search(r"nonce\s*=\s*([a-fA-F0-9]+)", capture).group(1))
+ciphertext = bytes.fromhex(re.search(r"cipher\s*=\s*([a-fA-F0-9]+)", capture).group(1))
+known_header = b"vantage-markets:"
+assert len(known_header) == 16
+
+# C0 XOR P0 reveals the first 16 keystream bytes.
+known_keystream = bytes(c ^ p for c, p in zip(ciphertext[:16], known_header))
+
+# Because all layers are affine, E_K(X) XOR E_K(Y)
+# equals E_0(X) XOR E_0(Y) for *any* secret key K.
+zero_key = bytes(16)
+baseline_first = vantage.keystream_block(zero_key, nonce, 0)
+plaintext = bytearray()
+
+for counter, offset in enumerate(range(0, len(ciphertext), 16)):
+    baseline_current = vantage.keystream_block(zero_key, nonce, counter)
+    keystream = bytes(a ^ b ^ c for a, b, c in zip(
+        known_keystream, baseline_first, baseline_current
+    ))
+    plaintext.extend(
+        c ^ k for c, k in zip(ciphertext[offset:offset + 16], keystream)
+    )
+
+assert plaintext.startswith(known_header)
+print(plaintext.decode("ascii"))
+flag = re.search(rb"BYPASS_CTF\{[^}]+\}", plaintext)
+assert flag, "No flag found"
+print("Flag:", flag.group().decode("ascii"))
+```
+
+## 5. Run it
+
+Your directory should look like this:
+
+```text
+VANTAGE/
+├── cipher.py
+├── output.txt
+└── vantage_solve.py
+```
+
+Run the solver with Python 3:
+
+```bash
+python3 vantage_solve.py
+```
+
+On Windows, `py vantage_solve.py` also works if Python is installed.
+
+**Output from the supplied capture:**
+
+```text
+vantage-markets:BYPASS_CTF{4ff1n3_c1ph3r_f4k3_sb0x_l1n34r_br34k_129_qu3r13s}
+Flag: BYPASS_CTF{4ff1n3_c1ph3r_f4k3_sb0x_l1n34r_br34k_129_qu3r13s}
+```
+
+You can also check that the decrypted text begins with the exact known header; the script asserts this automatically. The flag is extracted from the remaining text.
+
+## 6. Why this works — and what to remember
+
+VANTAGE has ten rounds, a 128-bit key, and an MDS layer. None of those numbers help if the encryption is fundamentally affine. Its so-called confusion layer doesn't actually supply nonlinear confusion.
+
+This attack does **not** recover the original master key. It doesn't need to: one known plaintext block is enough to anchor the CTR keystream, and the publicly computable affine differences reveal the rest.
+
+My main takeaway: don't judge custom crypto by the number of rounds or by familiar-sounding components. First check whether its basic operations provide the properties a secure cipher actually needs.

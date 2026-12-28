@@ -1,0 +1,4 @@
+{
+ "record": "Rational Refraction",
+ "specification": "A fictional optical channel emits a rational function over the indicated prime: numerator divided by a monic denominator. Degrees are exact, and none of the given evaluation points is a denominator root. Twelve outputs were altered. Recover the rational function and the altered evaluation points. Denominator leading coefficient is normalized to 1.\n\nCanonical answer: numerator coefficients constant-first comma-separated, `|`, denominator coefficients likewise including monic 1, `|`, corrupted x values in numeric ascending comma-separated order."
+}

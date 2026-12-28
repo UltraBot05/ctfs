@@ -1,0 +1,2163 @@
+"""
+================================================================================
+ CHALLENGE : Hollow Automaton (200)  -  BYPASS CTF
+ GIVEN     : Hollow_Automaton.cvm
+             SHA-256 e5a325ed1089b3e9e2927204c48e75c6ab91757819d1a756479a1d3731184ecd
+ FLAG      : BYPASS_CTF{hollow_automaton_02be89f94ee7acaa85671ca7c3b50e9f}
+================================================================================
+
+HOW TO REGENERATE THE FLAG
+--------------------------
+This .txt file is also a valid Python 3 script. Put it in the same folder as
+Hollow_Automaton.cvm and run:
+
+    python -m pip install numpy scipy
+    python Hollow_Automaton.txt
+
+Options:
+    python Hollow_Automaton.txt path/to/Hollow_Automaton.cvm   use another location
+    python Hollow_Automaton.txt --answers                      print every answer
+    python Hollow_Automaton.txt --verbose                      print solver details
+
+It needs about 20 seconds. The code never uses the flag above or any stored
+answer: everything is recomputed from the .cvm file. A wrong answer cannot go
+unnoticed, because the next record then fails to decrypt.
+
+WALKTHROUGH
+-----------
+1. The file is "CVM3" followed by chunks of <4-byte name><u32 big-endian length>:
+     HEAD  plain-text notes about a small virtual machine (80 byte cells)
+     ASMB  48 instructions, each as 3 logical bytes and 3 physical bytes
+     TRCE  100 short runs: cells before, instructions, exported cells after
+     PROG  the real program, 6500 physical instructions
+     TERM  the 80 exported cells after the program finished
+     ARCI  JSON describing an encrypted archive of 55 records
+     ARCV  the archive
+
+   The goal is to run PROG backwards from TERM and read the initial memory.
+
+2. Undo the instruction packing (ASMB). Physical bytes are the logical bytes
+   (opcode, a, b) in another order, each XORed with a constant. For every pair of
+   positions the most common XOR value wins (46, 46 and 47 votes out of 48; the few
+   rows that disagree are damaged on purpose).
+
+3. Undo the export wiring (TRCE). Exported cells are shuffled AND each is XORed
+   with its own constant. A run has 2 to 5 instructions, so nearly all cells are
+   untouched, and the same majority vote gives the shuffle and the constants.
+
+4. Name the opcodes. There are 7 opcodes and 7 operations. Try all 5040
+   assignments and keep the one that reproduces all 100 runs. The next best one
+   reproduces only 44.
+
+5. Run PROG backwards. Every operation can be undone:
+     XOR and SWAP undo themselves, ADD and MIX become subtraction,
+     ROL becomes a right rotation, MUL is undone with the inverse of 2*b+1
+     modulo 256 (it is odd, so the inverse exists), XORMIX undoes itself.
+   The initial memory is "CV" | length | text | CRC32 | padding, and the text is
+   "DISPATCH-....". The CRC32 confirms it.
+
+6. Unlock the records in order (rules are in ARCI):
+     keystream = SHAKE256("HA" || u32be(record number) || previous answers)
+     record    = zlib_inflate(block XOR keystream)
+   "Previous answers" is the dispatch for record 1. After that it is the answers
+   of the record before, in printed order, joined by a newline.
+
+7. Records 1-54 hold two puzzles each (108 in total, 94 different kinds). Every
+   kind has one function below, marked @solver("Puzzle name"). Record 55 is the
+   flag in plain text.
+
+   The methods that come up again and again:
+     majority vote          bit/byte permutations with XOR masks, affine maps
+     running code backwards the smaller machines inside the records
+     RANSAC                 linear models with false rows, over Z, GF(p), GF(2)
+     Berlekamp-Welch        polynomials and rational functions with false points
+     L1 linear programming  sparse false readings
+     meet in the middle     subset sums
+     dynamic programming    alignment, parsing, Viterbi, routes, triangulation
+     Dijkstra / search      labyrinth, timetable, scheduling, nonogram, tilings
+     FFT / tone correlation audio puzzles
+     CRC32 or SHA-256       picks the right candidate where one is supplied
+"""
+import sys,os,io,contextlib,time
+import json,itertools,math,zlib,hashlib,struct,base64,random,heapq
+from collections import defaultdict,Counter,deque
+from fractions import Fraction
+import numpy as np
+SOL={}
+def solver(name):
+    def deco(f): SOL[name]=f; return f
+    return deco
+def J(rec,i=0): return rec["observations"][i]["json"]
+
+def ransac_int(X,y,k_bad,bound=None,iters=20000,seed=1):
+    """integer linear model y=X.w with exactly k_bad wrong rows"""
+    rng=np.random.default_rng(seed);X=np.asarray(X,float);y=np.asarray(y,float);n,m=X.shape
+    for _ in range(iters//500):
+        idx=np.argsort(rng.random((500,n)),axis=1)[:,:m]
+        A=X[idx];b=y[idx]
+        det=np.abs(np.linalg.det(A));ok=det>.5
+        if not ok.any(): continue
+        w=np.linalg.solve(A[ok],b[ok][...,None])[...,0]
+        w=w[np.abs(w-np.round(w)).max(1)<1e-4]
+        if not len(w): continue
+        w=np.unique(np.round(w),axis=0)
+        bad=(np.abs(w@X.T-y)>1e-6)
+        for j in np.where(bad.sum(1)==k_bad)[0]:
+            if bound is None or np.abs(w[j]).max()<=bound: return [int(v) for v in w[j]],[int(i) for i in np.where(bad[j])[0]]
+    return None
+
+@solver("Polyform Foundry")
+def polyform(r):
+    o=J(r);W,H=o["width"],o["height"];free={(x,y) for x in range(W) for y in range(H)}-{tuple(h) for h in o["holes"]}
+    pl={}
+    for pid,c in o["pieces"].items():
+        S=set();a=tuple(o["anchors"][pid])
+        for fl in (0,1):
+            for rot in range(4):
+                q=[(-x,y) if fl else (x,y) for x,y in c]
+                for _ in range(rot): q=[(-y,x) for x,y in q]
+                for ax,ay in q:
+                    s=frozenset((x-ax+a[0],y-ay+a[1]) for x,y in q)
+                    if s<=free: S.add(s)
+        pl[pid]=S
+    sols=[]
+    def rec(pl,free,acc):
+        if not pl:
+            if not free: sols.append(dict(acc))
+            return
+        # choose piece with fewest or cell with fewest
+        pid=min(pl,key=lambda p:len(pl[p]))
+        cnt=Counter(c for S in pl.values() for s in S for c in s)
+        cell=min(free,key=lambda c:cnt[c])
+        if cnt[cell]<len(pl[pid]): ch=[(p,s) for p,S in pl.items() for s in S if cell in s]
+        else: ch=[(pid,s) for s in pl[pid]]
+        for p,s in ch:
+            rec({q:{t for t in S if not t&s} for q,S in pl.items() if q!=p},free-s,acc+[(p,s)])
+            if len(sols)>1: return
+    rec(pl,free,[]);assert len(sols)==1,len(sols)
+    return "|".join(f"{p}:"+",".join(f"{x}.{y}" for x,y in sorted(s,key=lambda c:(c[1],c[0]))) for p,s in sorted(sols[0].items()))
+
+@solver("Interaction Ghost")
+def ghost(r):
+    o=J(r);R=o["rows"];F=np.array([q["features"] for q in R]);y=[q["output"] for q in R]
+    for i,j in itertools.combinations(range(o["features"]),2):
+        X=np.c_[np.ones(len(R)),F,F[:,i]*F[:,j]]
+        s=ransac_int(X,y,o["corrupt_rows"],o["bound"],iters=10000)
+        if s and s[0][-1]: return f"{i},{j}|"+",".join(map(str,s[0]))+"|"+",".join(sorted(R[k]["id"] for k in s[1]))
+
+def chk(r,a):
+    for o in r["observations"]:
+        j=o.get("json")
+        if isinstance(j,dict) and "answer_sha256" in j: return hashlib.sha256(a.encode()).hexdigest()==j["answer_sha256"]
+    return None
+def solve_mod(A,b,p):
+    """one solution of A x=b mod p (free vars 0) or None"""
+    M=[[int(v)%p for v in row]+[int(c)%p] for row,c in zip(A,b)];n=len(M[0])-1;r=0;piv=[]
+    M=np.array(M,dtype=object if p>2**31 else np.int64)
+    for c in range(n):
+        nz=[i for i in range(r,len(M)) if M[i][c]]
+        if not nz: continue
+        k=nz[0];M[[r,k]]=M[[k,r]];M[r]=M[r]*pow(int(M[r][c]),-1,p)%p
+        for i in range(len(M)):
+            if i!=r and M[i][c]: M[i]=(M[i]-M[i][c]*M[r])%p
+        piv.append(c);r+=1
+        if r==len(M): break
+    if any(M[i][n] for i in range(r,len(M))): return None
+    x=[0]*n
+    for i,c in enumerate(piv): x[c]=int(M[i][n])
+    return x
+def ptrim(a):
+    a=list(a)
+    while a and a[-1]==0:a.pop()
+    return a
+def pdivmod(a,b,p):
+    a=ptrim(a);b=ptrim(b);q=[0]*max(0,len(a)-len(b)+1);iv=pow(b[-1],-1,p)
+    while len(a)>=len(b) and a:
+        c=a[-1]*iv%p;s=len(a)-len(b);q[s]=c
+        for i,v in enumerate(b): a[i+s]=(a[i+s]-c*v)%p
+        a=ptrim(a)
+    return ptrim(q),a
+def pgcd(a,b,p):
+    a,b=ptrim(a),ptrim(b)
+    while b: a,b=b,pdivmod(a,b,p)[1]
+    iv=pow(a[-1],-1,p);return [v*iv%p for v in a]
+def peval(a,x,p):
+    v=0
+    for c in reversed(a): v=(v*x+c)%p
+    return v
+def rational_bw(pts,dn,dd,e,p):
+    """robust rational interpolation with <=e errors (dd=0: polynomial)"""
+    A=[];b=[];D=dd+e
+    for x,y in pts:
+        A.append([pow(x,i,p) for i in range(dn+e+1)]+[-y*pow(x,i,p)%p for i in range(D)]);b.append(y*pow(x,D,p)%p)
+    s=solve_mod(A,b,p)
+    if s is None: return None
+    P=s[:dn+e+1];Q=s[dn+e+1:]+[1]
+    g=pgcd(P,Q,p);N=pdivmod(P,g,p)[0];Dn=pdivmod(Q,g,p)[0]
+    iv=pow(Dn[-1],-1,p);N=[v*iv%p for v in N];Dn=[v*iv%p for v in Dn]
+    bad=[x for x,y in pts if (peval(N,x,p)-y*peval(Dn,x,p))%p]
+    return N,Dn,bad
+
+@solver("Numbered Shares")
+def shares(r):
+    import re
+    o=J(r);p=o["p"];sp=r["specification"]
+    pts=[]
+    m=re.search(r"x.{1,3}\+(\d+)x\+(\d+) and x.{1,3}\+(\d+)x mod p for x in \[(\d+),(\d+)\]",sp);a,b,c,lo,hi=map(int,m.groups())
+    for u,v,y in o["shares"]:
+        xs=[x for x in range(lo,hi+1) if (x*x+a*x+b)%p==u and (x**3+c*x)%p==v];assert len(xs)==1;pts.append((xs[0],y))
+    deg=int(re.search(r"degree-(\d+)",sp).group(1))
+    N,D,bad=rational_bw(pts,deg,0,(len(pts)-deg-1)//2,p)
+    a=",".join(map(str,N));print(len(bad),chk(r,a));return a
+
+@solver("Rational Refraction")
+def rr(r):
+    o=J(r);N,D,bad=rational_bw(o["rows"],o["numerator_degree"],o["denominator_degree"],o["faults"],o["prime"])
+    assert len(bad)==o["faults"] and len(N)==o["numerator_degree"]+1
+    return ",".join(map(str,N))+"|"+",".join(map(str,D))+"|"+",".join(map(str,sorted(bad)))
+
+def obs(r):
+    out={}
+    for o in r["observations"]:
+        out[o["name"]]=base64.b64decode(o["base64"]) if "base64" in o else o.get("json",o.get("text"))
+    return out
+def affine_fit(pairs,p):
+    """majority affine fit y=a x+b mod p; returns (a,b,agree)"""
+    best=(0,0,0)
+    for (x1,y1),(x2,y2) in itertools.combinations(pairs,2):
+        if (x1-x2)%p==0: continue
+        a=(y1-y2)*pow(x1-x2,-1,p)%p;b=(y1-a*x1)%p
+        c=sum((a*x+b-y)%p==0 for x,y in pairs)
+        if c>best[2]: best=(a,b,c)
+    return best
+@solver("Serial Operators")
+def serial(r):
+    o=J(r);p=o["p"];d=defaultdict(list)
+    for l,x,y in o["probes"]: d[l].append((x,y))
+    m={l:affine_fit(v,p) for l,v in d.items()};print({l:(v[2],len(d[l])) for l,v in m.items()})
+    x=o["terminal"]
+    for l in reversed(o["program"]): x=(x-m[l][1])*pow(m[l][0],-1,p)%p
+    print(chk(r,str(x)));return str(x)
+def ppm(b):
+    import re
+    m=re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s",b);w,h=int(m[1]),int(m[2])
+    return np.frombuffer(b[m.end():],np.uint8).reshape(h,w,3).astype(int)
+@solver("Mosaic of Salt: Damaged Tesserae")
+def mosaic(r):
+    o=obs(r);c=o["mural-card.json"];n=c["size"];T={k.split("/")[1][:-4]:ppm(v) for k,v in o.items() if k.startswith("tiles/")}
+    E={}
+    for t,im in T.items():
+        for k in range(4):
+            q=np.rot90(im,-k);E[t,k]=[q[0,1:-1],q[1:-1,-1],q[-1,1:-1][::-1],q[1:-1,0][::-1]]
+    dark={(s,i):bool((e[i]<=6).all()) for s,e in E.items() for i in range(4)}
+    from functools import lru_cache
+    @lru_cache(None)
+    def okp(s,i,t,j): return np.abs(E[s][i]-E[t][j][::-1]).sum()<=c["threshold"]
+    G=[];used=set();sols=[]
+    def rec(pos):
+        if len(sols)>1: return
+        if pos==n*n: sols.append(list(G));return
+        y,x=divmod(pos,n);want=(y==0,x==n-1,y==n-1,x==0)
+        for t in ([c["anchor"]] if pos==0 else T):
+            if t in used: continue
+            for k in range(4):
+                s=(t,k)
+                if tuple(dark[s,i] for i in range(4))!=want: continue
+                if x and not okp(G[-1],1,s,3): continue
+                if y and not okp(G[pos-n],2,s,0): continue
+                G.append(s);used.add(t);rec(pos+1);G.pop();used.discard(t)
+    rec(0);assert len(sols)==1,len(sols)
+    return ",".join(f"{t}:{k}" for t,k in sols[0])
+
+@solver("Cipher Cages")
+def cages(r):
+    o=J(r);n=o["size"];C=[(c["cells"],c["sum"]) for c in o["cages"]]
+    peers=[{r0*n+j for j in range(n)}|{j*n+c0 for j in range(n)} for i in range(n*n) for r0,c0 in [divmod(i,n)]]
+    for i in range(n*n): peers[i].discard(i)
+    incage=defaultdict(list)
+    for k,(cs,_) in enumerate(C):
+        for c in cs: incage[c].append(k)
+    units=[[r0*n+j for j in range(n)] for r0 in range(n)]+[[j*n+c for j in range(n)] for c in range(n)]
+    def combos(D,cs,s):
+        ok=[set() for _ in cs]
+        def rec(i,left,vals):
+            if i==len(cs):
+                if left==0:
+                    for a,v in zip(ok,vals): a.add(v)
+                    return True
+                return False
+            f=False
+            for v in D[cs[i]]:
+                if v<=left and all(not(vals[j]==v and cs[j] in peers[cs[i]]) for j in range(i)):
+                    if rec(i+1,left-v,vals+[v]): f=True
+            return f
+        rec(0,s,[]);return ok
+    def prop(D):
+        ch=True
+        while ch:
+            ch=False
+            for i in range(n*n):
+                if not D[i]: return False
+                if len(D[i])==1:
+                    v=next(iter(D[i]))
+                    for q in peers[i]:
+                        if v in D[q]: D[q]=D[q]-{v};ch=True
+            for u in units:
+                for v in range(1,n+1):
+                    w=[i for i in u if v in D[i]]
+                    if not w: return False
+                    if len(w)==1 and len(D[w[0]])>1: D[w[0]]={v};ch=True
+            for cs,s in C:
+                for c,k in zip(cs,combos(D,cs,s)):
+                    if not k: return False
+                    if k!=D[c]: D[c]=k;ch=True
+        return True
+    sols=[]
+    def rec(D):
+        if len(sols)>1 or not prop(D): return
+        u=[i for i in range(n*n) if len(D[i])>1]
+        if not u: sols.append("".join(str(next(iter(d))) for d in D));return
+        i=min(u,key=lambda i:len(D[i]))
+        for v in sorted(D[i]): E=[set(d) for d in D];E[i]={v};rec(E)
+    D=[set(range(1,n+1)) for _ in range(n*n)]
+    for i,v in o["givens"]: D[i]={v}
+    rec(D);assert len(sols)==1,sols
+    return sols[0]
+
+def canon_codes(L):
+    code=0;pl=None;M={}
+    for l,ch in sorted((l,c) for c,l in L.items()):
+        if pl is None: pl=l
+        code<<=l-pl;pl=l;M[l,code]=ch;code+=1
+    return M
+def canon_decode(M,bits,n):
+    out=[];v=l=0;mx=max(k[0] for k in M)
+    for b in bits:
+        v=v*2+b;l+=1
+        if (l,v) in M:
+            out.append(M[l,v]);v=l=0
+            if len(out)>n: return None
+        elif l>=mx: return None
+    return "".join(out) if not l and len(out)==n else None
+@solver("Broken Telegraph: Lost Codebook")
+def telegraph(r):
+    o=J(r);tx=[int(c) for c in o["transmitted_bits"]];N=len(tx);K=o["lanes"]
+    order=[i for l in range(K) for i in range(l,N,K)]
+    miss=sorted(k for k,v in o["partial_lengths"].items() if v is None);sols=set()
+    bs=[[(s,l) for l in o["burst_lengths"] for s in range(a,b-l+1)] for a,b in o["burst_windows"]]
+    for pm in set(itertools.permutations(o["erased_length_multiset"])):
+        L=dict(o["partial_lengths"]);L.update(zip(miss,pm));M=canon_codes(L)
+        if any(c>=1<<l for l,c in M): continue
+        for B in itertools.product(*bs):
+            t=tx[:]
+            for s,l in B:
+                for i in range(s,s+l): t[i]^=1
+            raw=[0]*N
+            for i,b in zip(order,t): raw[i]=b
+            m=canon_decode(M,raw,o["plaintext_length"])
+            if m and zlib.crc32(m.encode())==o["crc32"]:
+                sols.add(m+"|"+",".join(f"{s}:{l}" for s,l in B)+"|"+",".join(f"{c}:{L[c]}" for c in miss))
+    print(sols);assert len(sols)==1
+    return sols.pop()
+
+@solver("Serpentine Film")
+def film(r):
+    import re
+    o=J(r);K=int(re.search(r"XOR (\d+)",r["specification"]).group(1));px=[]
+    for y,row,m in sorted(o["rows"]):
+        m^=K;row=[v^m for v in row];px+=row[::-1] if y%2 else row
+    a="".join(o["alphabet"][px[i]] for i in o["indices"]);print(chk(r,a));return a
+@solver("Column Cipher")
+def colcipher(r):
+    o=J(r);n=7
+    B=[(a[i:i+n],b[i:i+n]) for a,b in o["probes"] for i in range(0,len(a),n)]
+    def fn(i,j):
+        m={}
+        for a,b in B:
+            if m.setdefault(a[i],b[j])!=b[j]: return None
+        return m if len(set(m.values()))==len(m) else None
+    F={(i,j):fn(i,j) for i in range(n) for j in range(n)};res=set()
+    def rec(j,used,S,perm):
+        if j==n:
+            if len(set(S.values()))!=len(S): return
+            rest=set(o["alphabet"])-set(S);rv=set(o["alphabet"])-set(S.values());S=dict(S)
+            if len(rest)==1: S[rest.pop()]=rv.pop()
+            inv={v:k for k,v in S.items()};t=o["target"];out=[]
+            for q in range(0,len(t),n):
+                b=[None]*n
+                for j2 in range(n): b[perm[j2]]=inv.get(t[q+j2],"?")
+                out+=b
+            res.add("".join(out)[:o["length"]]);return
+        for i in range(n):
+            m=F[i,j]
+            if i in used or not m or any(S.get(k,v)!=v for k,v in m.items()): continue
+            rec(j+1,used|{i},{**S,**m},perm+[i])
+    rec(0,frozenset(),{},[]);print(res)
+    g=[a for a in res if chk(r,a) is not False];assert len(g)==1;return g[0]
+
+def isprime(n): return n>1 and all(n%i for i in range(2,int(n**.5)+1))
+def pmul(a,b,p):
+    c=[0]*(len(a)+len(b)-1)
+    for i,x in enumerate(a):
+        for j,y in enumerate(b): c[i+j]=(c[i+j]+x*y)%p
+    return c
+def psqrt(D,p):
+    n=len(D)-1;assert n%2==0;m=n//2;s=[0]*(m+1)
+    s[m]=next(v for v in range(1,p) if v*v%p==D[n]);iv=pow(2*s[m],-1,p)
+    for k in range(m-1,-1,-1):
+        c=sum(s[i]*s[m+k-i] for i in range(k+1,m) if 0<=m+k-i<=m)
+        s[k]=(D[m+k]-c)*iv%p
+    assert pmul(s,s,p)==[v%p for v in D];return s
+@solver("Field of Mirrors")
+def mirrors(r):
+    o=obs(r);b=o["bench.json"];m=o["mirrors.json"];lo,hi=b["prime_interval"]
+    c=[(sum((a*q+k-v)%p==0 and v<p for a,q,k,v in b["register_tests"]),p) for p in range(lo,hi+1) if isprime(p)];n,p=max(c)
+    assert n==len(b["register_tests"])-b["register_faults"]
+    g,bi,ag=affine_fit(b["tag_calibration"],p);assert ag==len(b["tag_calibration"])-b["tag_faults"]
+    X=[(q["tag"]-bi)*pow(g,-1,p)%p for q in m["rows"]];e=m["corrupted_pairs"];d=m["degree"]
+    S,_,b1=rational_bw([(x,sum(q["pair"])%p) for x,q in zip(X,m["rows"])],d,0,e,p)
+    R,_,b2=rational_bw([(x,q["pair"][0]*q["pair"][1]%p) for x,q in zip(X,m["rows"])],2*d,0,e,p)
+    assert sorted(b1)==sorted(b2) and len(b1)==e
+    S+= [0]*(d+1-len(S));S2=pmul(S,S,p);D=[(a-4*c)%p for a,c in zip(S2,R)];s=psqrt(D,p);h=pow(2,-1,p)
+    P=[[(a+t*c)*h%p for a,c in zip(S,s)] for t in (1,-1)];P.sort()
+    j=lambda v:",".join(map(str,v))
+    return f"{p},{g},{bi}|{j(P[0])}|{j(P[1])}|{j(sorted(b1))}"
+
+@solver("Coupled Placement")
+def qap(r):
+    o=J(r);D=o["distance"];P=o["placement"];W=o["interaction"];n=len(P);INF=10**9
+    P=[[INF if v is None else v for v in q] for q in P]
+    def cost(a): return sum(P[i][a[i]] for i in range(n))+sum(W[i][j]*D[a[i]][a[j]] for i in range(n) for j in range(i))
+    rng=random.Random(1);best=[INF,[]]
+    for _ in range(300):
+        a=list(range(n));rng.shuffle(a);c=cost(a);im=True
+        while im:
+            im=False
+            for i in range(n):
+                for j in range(i):
+                    a[i],a[j]=a[j],a[i];c2=cost(a)
+                    if c2<c: c=c2;im=True
+                    else: a[i],a[j]=a[j],a[i]
+        if c<best[0]: best=[c,[a[:]]]
+    ub=best[0];sols=set()
+    order=sorted(range(n),key=lambda i:-sum(W[i]))
+    from scipy.optimize import linear_sum_assignment as lsa
+    WA=np.array(W);DA=np.array(D);nodes=0
+    def rec(k,asg,free,base,inc):
+        # inc[i][s]= placement + interaction with assigned
+        nonlocal ub,nodes
+        nodes+=1
+        if k==n:
+            if base<ub: ub=base;sols.clear()
+            if base==ub: sols.add(tuple(asg[i] for i in range(n)))
+            return
+        rem=order[k:];fr=sorted(free);m=len(rem)
+        M=inc[np.ix_(rem,fr)].astype(float)
+        # Gilmore-Lawler: half of the scalar product of sorted flows/dists
+        Wr=np.sort(WA[np.ix_(rem,rem)],axis=1)[:,::-1][:,:m-1];Dr=np.sort(DA[np.ix_(fr,fr)],axis=1)[:,1:]
+        B=M+Wr@Dr.T/2
+        a,b=lsa(B)
+        if base+B[a,b].sum()>ub+1e-6: return
+        i=rem[0]
+        for s in sorted(fr,key=lambda s:inc[i][s]):
+            if inc[i][s]>=INF: continue
+            asg[i]=s;rec(k+1,asg,free-{s},base+int(inc[i][s]),inc+np.outer(WA[:,i],DA[s]));del asg[i]
+    rec(0,{},frozenset(range(n)),0,np.array(P,dtype=np.int64))
+    print(nodes,ub,sols);assert len(sols)==1
+    return ",".join(map(str,sols.pop()))+f"|{ub}"
+
+@solver("State Echo")
+def echo(r):
+    o=obs(r);c=o["compound-traces.json"];rec=o["recording.json"];T=c["traces"];Q=c["states"];A=c["input_symbols"]
+    O={}
+    for t in T:
+        k=(t["start"],t["inputs"][0]);assert O.setdefault(k,t["outputs"][0])==t["outputs"][0]
+    by=defaultdict(list)
+    for t in T: by[t["start"],t["inputs"][0]].append(t)
+    N={}
+    for k,v in by.items(): N[k]=max(Q,key=lambda q:sum(O[q,t["inputs"][1]]==t["outputs"][1] for t in v))
+    def score(k,q):
+        s=0
+        for t in by[k]:
+            q2=q;s+=2*(O[q2,t["inputs"][1]]==t["outputs"][1])
+            for i in range(1,len(t["inputs"])):
+                if i>1: s+=O[q2,t["inputs"][i]]==t["outputs"][i]
+                q2=N[q2,t["inputs"][i]]
+            s+=2*(q2==t["end"])
+        return s
+    for _ in range(20):
+        ch=False
+        for k in N:
+            b=max(Q,key=lambda q:score(k,q))
+            if score(k,b)>score(k,N[k]): N[k]=b;ch=True
+        if not ch: break
+    q=rec["initial"];out=""
+    for e in rec["encoded"]:
+        i=[a for a in A if O[q,a]==e];assert len(i)==1;out+=i[0];q=N[q,i[0]]
+    assert q==rec["terminal"] and zlib.crc32(out.encode())==rec["crc32"]
+    bad=sum(1 for t in T if not (lambda z:z==t["end"])(N[N[N[t["start"],t["inputs"][0]],t["inputs"][1]],t["inputs"][2]]));print("end mismatches",bad)
+    tb="\n".join(f"{q},{a},{O[q,a]},{N[q,a]}" for q in sorted(Q) for a in A)
+    return out+"|"+hashlib.sha256(tb.encode()).hexdigest()
+
+@solver("Exponent Ledger")
+def ledger(r):
+    o=J(r);p=o["p"];lg={};v=1;g=o["calibration"][0][0]
+    for i in range(p-1): lg[v]=i;v=v*g%p
+    e=[lg[y] for _,y in o["calibration"]]
+    a="".join(chr(pow(t,pow(e[j%len(e)],-1,p-1),p)) for j,t in enumerate(o["target"]));print(chk(r,a));return a
+@solver("Interference Spectrum")
+def spectrum(r):
+    o=J(r);C=o["costs"];n=len(C);K=len(C[0]);adj=[set() for _ in range(n)]
+    for a,b in o["edges"]: adj[a].add(b);adj[b].add(a)
+    best=[10**9,None]
+    def rec(col,cost):
+        fr=[i for i in range(n) if col[i] is None]
+        if not fr:
+            k=(cost,"".join(map(str,col)))
+            if best[1] is None or k<(best[0],best[1]): best[:]=k
+            return
+        opt={};lb=cost
+        for i in fr:
+            opt[i]=[c for c in range(K) if all(col[j]!=c for j in adj[i])]
+            if not opt[i]: return
+            lb+=min(C[i][c] for c in opt[i])
+        if lb>best[0]: return
+        i=min(fr,key=lambda i:(len(opt[i]),-len(adj[i])))
+        for c in sorted(opt[i],key=lambda c:C[i][c]): col[i]=c;rec(col,cost+C[i][c]);col[i]=None
+    rec([None]*n,0);return f"{best[0]}|{best[1]}"
+
+@solver("Fractional Press")
+def press(r):
+    o=J(r);w=o["weights"];S=sum(w);cum=[0]
+    for v in w: cum.append(cum[-1]+v)
+    x=Fraction(int(o["tag_hex"],16),2**o["denominator_power"]);out=""
+    for _ in range(o["length"]):
+        y=x*S;i=max(i for i in range(len(w)) if cum[i]<=y);out+=o["alphabet"][i];x=(y-cum[i])/w[i]
+    assert zlib.crc32(out.encode())==o["crc32"];return out
+def signed_perm(cal,n):
+    """cal: [(L,R)] ; R[j]=s*L[i]+off ; majority; returns per j (i,s,off,count)"""
+    res=[]
+    for j in range(n):
+        b=(0,)
+        for i in range(n):
+            for s in (1,-1):
+                off,c=Counter(R[j]-s*L[i] for L,R in cal).most_common(1)[0]
+                if c>b[0]: b=(c,i,s,off)
+        res.append(b)
+    return res
+@solver("Matching Vault")
+def vault(r):
+    o=obs(r);L=o["left-register.json"]["records"];R=o["right-register.json"]["records"];cal=o["right-register.json"]["calibration"];n=len(cal[0][0])
+    T=signed_perm(cal,n);print(T);assert len({t[1] for t in T})==n
+    tr=lambda v:[s*v[i]+off for _,i,s,off in T];m={}
+    for l in L:
+        t=tr(l["signature"]);c=[q["id"] for q in R if sum(a==b for a,b in zip(t,q["signature"]))>=n-o["right-register.json"]["record_faults_per_signature"]]
+        assert len(c)==1;m[l["id"]]=c[0]
+    assert len(set(m.values()))==len(m)
+    return ",".join(f"{a}:{b}" for a,b in sorted(m.items()))
+
+@solver("Resonance Kernel")
+def kernel(r):
+    o=obs(r);c=o["impulse-calibration.json"];q=o["shuffled-ring.json"];lo,hi=c["coefficient_range"]
+    X=np.array([[1]+t[0][1:] for t in c["trials"]]);y=[t[1]-t[0][0] for t in c["trials"]]
+    s=ransac_int(X,y,c["faults"],50);b=s[0][0];k=[1]+s[0][1:];assert all(lo<=v<=hi for v in k)
+    S=q["samples"];n=len(S);sol=[]
+    for rot in range(n):
+        h=q["history_oldest_first"][:];m=[]
+        for t in range(n):
+            v=S[(rot+t)%n]-b-sum(k[i]*h[-i] for i in range(1,len(k)))
+            if not 32<=v<127: break
+            h.append(v);m.append(v)
+        else:
+            if zlib.crc32(bytes(m))==q["message_crc32"]: sol.append(bytes(m).decode())
+    print(sol);assert len(sol)==1;return sol[0]+"|"+",".join(map(str,k+[b]))
+
+def line_patterns(runs,total,n):
+    """all n-bit rows (tuples->uint8 matrix) for run list with None=unknown"""
+    miss=[i for i,v in enumerate(runs) if v is None];left=total-sum(v for v in runs if v)
+    opts=[]
+    def comp(k,s):
+        if k==0:
+            if s==0: yield ()
+            return
+        for a in range(1,s-(k-1)+1):
+            for z in comp(k-1,s-a): yield (a,)+z
+    out=set()
+    def place(rs,pos,acc):
+        if not rs: out.add(acc);return
+        need=sum(rs)+len(rs)-1
+        for s in range(pos,n-need+1): place(rs[1:],s+rs[0]+1,acc|(((1<<rs[0])-1)<<s))
+    for z in (comp(len(miss),left) if miss else [()]):
+        rr=list(runs)
+        for i,a in zip(miss,z): rr[i]=a
+        if sum(rr)+len(rr)-1<=n: place(rr,0,0)
+    a=np.array(sorted(out),dtype=np.int64);return ((a[:,None]>>np.arange(n))&1).astype(np.int8)
+def nonogram(rows,cols,n,groups):
+    """groups: list of (cellmask bool array, count)"""
+    PR=[line_patterns(q["runs"],q["total"],n) for q in rows];PC=[line_patterns(q["runs"],q["total"],n) for q in cols];sols=[]
+    def prop(G,PR,PC):
+        PR=list(PR);PC=list(PC);dirty=True
+        while dirty:
+            dirty=False
+            for ax,P in((0,PR),(1,PC)):
+                for i in range(n):
+                    ln=G[i] if ax==0 else G[:,i];kn=ln>=0
+                    p=P[i];p=p[(p[:,kn]==ln[kn]).all(1)]
+                    if not len(p): return None
+                    P[i]=p;s=p.sum(0);new=np.where(s==0,0,np.where(s==len(p),1,-1))
+                    ch=(new>=0)&~kn
+                    if ch.any(): ln[ch]=new[ch];dirty=True
+            for m,c in groups:
+                v=G[m];on=(v==1).sum();un=(v==-1).sum()
+                if on>c or on+un<c: return None
+                if un and (on==c or on+un==c): G[m&(G==-1)]=0 if on==c else 1;dirty=True
+        return G,PR,PC
+    def rec(G,PR,PC):
+        if len(sols)>1: return
+        q=prop(G,PR,PC)
+        if q is None: return
+        G,PR,PC=q
+        if (G>=0).all(): sols.append(G);return
+        b=min((len(p),ax,i) for ax,P in((0,PR),(1,PC)) for i,p in enumerate(P) if len(p)>1);_,ax,i=b
+        for pat in (PR if ax==0 else PC)[i]:
+            H=G.copy()
+            if ax==0: H[i]=pat
+            else: H[:,i]=pat
+            rec(H,PR,PC)
+    rec(np.full((n,n),-1,np.int8),PR,PC);return sols
+@solver("Ivory Mosaic: Missing Runs")
+def ivory(r):
+    o=J(r);n=o["size"];h=n//2;y,x=np.mgrid[:n,:n]
+    g=[((y//h==a)&(x//h==b),o["quadrants"][2*a+b]) for a in(0,1) for b in (0,1)]+[(x==y,o["diagonals"][0]),(x+y==n-1,o["diagonals"][1])]
+    s=nonogram(o["rows"],o["columns"],n,g);assert len(s)==1,len(s);return "".join(map(str,s[0].ravel()))
+
+def gf2(rows,n):
+    """rows: list of (mask int, bit). returns (particular solution int, nullspace basis list) or None"""
+    piv={}
+    for m,b in rows:
+        v=m|(b<<n)
+        for c,w in piv.items():
+            if v>>c&1: v^=w
+        lo=v&((1<<n)-1)
+        if not lo:
+            if v: return None
+            continue
+        c=lo.bit_length()-1
+        for d in piv:
+            if piv[d]>>c&1: piv[d]^=v
+        piv[c]=v
+    x=0
+    for c,w in piv.items():
+        if w>>n&1: x|=1<<c
+    ns=[]
+    for f in range(n):
+        if f not in piv:
+            v=1<<f
+            for c,w in piv.items():
+                if w>>f&1: v|=1<<c
+            ns.append(v)
+    return x,ns
+@solver("Unwritten Parities")
+def parities(r):
+    o=J(r);n=o["width"]**2;rows=[(1<<int(k),v) for k,v in o["known"].items()]+[(sum(1<<c for c in q["cells"]),q["parity"]) for q in o["parities"]]
+    x,ns=gf2(rows,n);print("free",len(ns));sol=[]
+    for k in range(1<<len(ns)):
+        v=x
+        for i,b in enumerate(ns):
+            if k>>i&1: v^=b
+        s="".join(str(v>>i&1) for i in range(n))
+        if zlib.crc32(s.encode())==o["checksum"]: sol.append(s)
+    assert len(sol)==1;return sol[0]
+@solver("Mixed Radix")
+def radix(r):
+    o=J(r);B=o["bases"];n=len(B);P=[]
+    for v,d in o["probes"]:
+        t=[]
+        for b in B: v,q=divmod(v,b);t.append(q)
+        P.append((t,d))
+    c=[[i for i in range(n) if all(t[i]==d[j] for t,d in P)] for j in range(n)];res=set()
+    for pm in itertools.product(*c):
+        if len(set(pm))<n: continue
+        dg=[0]*n
+        for j,i in enumerate(pm): dg[i]=o["target"][j]
+        v=0
+        for b,q in zip(reversed(B),reversed(dg)): v=v*b+q
+        res.add(str(v))
+    g=[a for a in res if chk(r,a) is not False];assert len(g)==1;return g[0]
+
+@solver("Integer Lifts")
+def lifts(r):
+    o=J(r);x=[int(v) for v in o["terminal"]]
+    for i,j,c in reversed(o["operations"]): x[i]-=c*x[j]**2
+    a=",".join(map(str,x));print(chk(r,a));return a
+@solver("Root Register")
+def roots(r):
+    o=J(r);p=o["p"];x=np.arange(p,dtype=np.int64);v=np.zeros(p,np.int64)
+    for c in reversed(o["coefficients"]): v=(v*x+c)%p
+    a=",".join(map(str,np.where(v==0)[0]));print(chk(r,a));return a
+
+@solver("Sequence Alignment")
+def align(r):
+    o=J(r);A=o["first"];B=o["second"];S=o["substitution"];De=o["deletion"];In=o["insertion"];n,m=len(A),len(B)
+    C=[[0]*(m+1) for _ in range(n+1)]
+    for i in range(n,-1,-1):
+        for j in range(m,-1,-1):
+            if i==n and j==m: continue
+            c=[]
+            if i<n:c.append(De[A[i]]+C[i+1][j])
+            if j<m:c.append(In[B[j]]+C[i][j+1])
+            if i<n and j<m:c.append(S[A[i]][B[j]]+C[i+1][j+1])
+            C[i][j]=min(c)
+    i=j=0;out=""
+    while i<n or j<m:
+        if i<n and C[i][j]==De[A[i]]+C[i+1][j]: out+="D";i+=1
+        elif j<m and C[i][j]==In[B[j]]+C[i][j+1]: out+="I";j+=1
+        else: out+="M";i+=1;j+=1
+    return f"{C[0][0]}|{out}"
+def perm_xor(P):
+    """majority: exported[j]=orig[i]^mask -> list (count,i,mask)"""
+    n=len(P[0][0]);return [max((Counter(a[i]^b[j] for a,b in P).most_common(1)[0][1],i,Counter(a[i]^b[j] for a,b in P).most_common(1)[0][0]) for i in range(n)) for j in range(n)]
+
+@solver("Split Codeword")
+def splitcw(r):
+    o=J(r);p=o["p"];n=9;N,_,bad=rational_bw([(x,(y-pow(x,n,p))%p) for x,y in o["observations"]],n-1,0,5,p)
+    P=N+[0]*(n-len(N))+[1];R=[x for x in range(p) if peval(P,x,p)==0];assert len(R)==n
+    a=",".join(map(str,R));print(len(bad),chk(r,a));return a
+
+@solver("Triangular Function")
+def triang(r):
+    o=J(r);w=o["width"];P=o["probes"];n=len(P);full=(1<<n)-1
+    X=[sum((a>>i&1)<<k for k,(a,_) in enumerate(P)) for i in range(w)];Y=[sum((b>>i&1)<<k for k,(_,b) in enumerate(P)) for i in range(w)]
+    F=[]
+    for i in range(w):
+        B=[] # (pivotbit, vec, combo)
+        def red(v,c=0):
+            for pb,u,cc in B:
+                if v>>pb&1: v^=u;c^=cc
+            return v,c
+        for idx,vec in [(w,full)]+[(j,X[j]) for j in range(i)]:
+            v,c=red(vec,1<<idx)
+            if v: B.append((v.bit_length()-1,v,c))
+        t,c=red(Y[i]^X[i]);sol=[]
+        if i<2: assert t==0;F.append((c,None));continue
+        for a,b in itertools.combinations(range(i),2):
+            v,d=red(X[a]&X[b])
+            if v==t: sol.append((c^d,(a,b)))
+        assert len(sol)==1,(i,len(sol));F.append(sol[0])
+    out=b""
+    for t in o["target"]:
+        x=0
+        for i,(c,q) in enumerate(F):
+            b=(t>>i&1)^(c>>w&1)^(bin(x&c&((1<<w)-1)).count("1")&1)
+            if q: b^=(x>>q[0]&1)&(x>>q[1]&1)
+            x|=b<<i
+        out+=x.to_bytes(w//8,"little")
+    a=out.rstrip(b"\0").decode();print(chk(r,a));return a
+
+def wavread(b):
+    import io,wave
+    w=wave.open(io.BytesIO(b));x=np.frombuffer(w.readframes(w.getnframes()),"<i2").astype(float)
+    return x.reshape(-1,w.getnchannels()),w.getframerate()
+@solver("Phantom Choir: Detuned Pilot")
+def choir(r):
+    o=obs(r);c=o["receiver-card.json"];p,fs=wavread(o["pilot.wav"]);d=p[:,0]-p[:,1]
+    nz=np.where(np.abs(d)>np.abs(d).max()*.02)[0];g=np.where(np.diff(nz)>40)[0];st=[nz[0]]+[nz[k+1] for k in g];en=[nz[k] for k in g]+[nz[-1]]
+    ln=[e-s+1 for s,e in zip(st,en)];print(ln);assert len(ln)==2
+    f0=sum(ln)/sum(c["nominal_pilot_samples"]);x,fs=wavread(o["receiver.wav"]);s=x[:,0]-x[:,1];t=np.arange(len(s))/fs
+    A=c["alphabet"];lo,hi=c["low_nominal_hz"],c["high_nominal_hz"];n=len(c["sync"])+c["payload_symbols"]+7;best=(-1,)
+    C=np.array([np.concatenate([[0],np.cumsum(s*np.exp(-2j*np.pi*f/f0*t))]) for f in lo+hi]);res=set()
+    for order in((0,1),(1,0)):
+        D=[c["nominal_pilot_samples"][k]*f0 for k in order]
+        ed=np.cumsum([0]+[D[k%2] for k in range(n)])
+        for s0 in range(c["start_interval"][0],c["start_interval"][1]+1,5):
+            e=np.round(ed+s0).astype(int)
+            if e[-1]>=C.shape[1]+40: continue
+            e=np.minimum(e,C.shape[1]-1)
+            M=np.abs(C[:,e[1:]]-C[:,e[:-1]]);sy="".join(A[a*len(hi)+b] for a,b in zip(M[:len(lo)].argmax(0),M[len(lo):].argmax(0)))
+            if not sy.startswith(c["sync"]): continue
+            m=sy[len(c["sync"]):-7];k=0
+            for ch in sy[-7:]: k=k*32+A.index(ch)
+            if k==zlib.crc32(m.encode()): res.add(m)
+    print(res);assert len(res)==1;return res.pop()
+
+@solver("Weighted Syntax")
+def syntax(r):
+    o=J(r);t=o["terminals"];n=len(t);D={}
+    for i in range(n):
+        D[i,i+1]={a:(o["leaf_costs"][a][t[i]],f"{a}({t[i]})") for a in o["symbols"]}
+    for L in range(2,n+1):
+        for i in range(n-L+1):
+            d={}
+            for k in range(i+1,i+L):
+                l,q=D[i,k],D[k,i+L]
+                for a,b,c,w in o["rules"]:
+                    if b in l and c in q:
+                        z=w+l[b][0]+q[c][0]
+                        if a not in d or z<=d[a][0]:
+                            z=(z,f"{a}({l[b][1]},{q[c][1]})")
+                            if a not in d or z<d[a]: d[a]=z
+            D[i,i+L]=d
+    z=D[0,n][o["root"]];return f"{z[0]}|{z[1]}"
+
+def l1_fit(A,b,Ae,be,lo,hi):
+    from scipy.optimize import linprog
+    A=np.asarray(A,float);n,m=A.shape
+    c=np.r_[np.zeros(m),np.ones(2*n)];Aq=np.c_[A,np.eye(n),-np.eye(n)];bq=np.asarray(b,float)
+    if len(Ae): Aq=np.r_[Aq,np.c_[np.asarray(Ae,float),np.zeros((len(Ae),2*n))]];bq=np.r_[bq,be]
+    s=linprog(c,A_eq=Aq,b_eq=bq,bounds=[(lo,hi)]*m+[(0,None)]*(2*n),method="highs");return s.x[:m]
+@solver("Projection Calc")
+def projcalc(r):
+    o=J(r);w,h=o["width"],o["height"];M=o["measurements"];Ae=[];be=[]
+    for y in range(h): Ae.append([int(k//w==y) for k in range(w*h)]);be.append(o["row_totals"][y])
+    for x in range(w): Ae.append([int(k%w==x) for k in range(w*h)]);be.append(o["column_totals"][x])
+    A=np.array([q["mask"] for q in M]);b=np.array([q["reading"] for q in M]);rng=random.Random(1);idx=list(range(len(M)))
+    for t in range(3000):
+        x=l1_fit(A,b,Ae,be,0,o["max_cell"]) if t==0 else np.linalg.lstsq(np.r_[Ae,A[(s:=rng.sample(idx,26))]].astype(float),np.r_[be,b[s]].astype(float),rcond=None)[0]
+        z=np.round(x).astype(int)
+        if np.abs(z-x).max()>1e-4 or z.min()<0 or z.max()>o["max_cell"] or (np.array(Ae)@z!=be).any(): continue
+        bad=np.where(A@z!=b)[0]
+        if len(bad)==o["faults"]: print("iter",t);return "".join(map(str,z))+"|"+",".join(sorted(M[i]["id"] for i in bad))
+
+@solver("Carry Cipher")
+def carry(r):
+    import re
+    o=J(r);p=o["p"];k1,k2=map(int,re.search(r"(\d+)\*S\+(\d+)\*x\+y",r["specification"]).groups())
+    a,c,n=affine_fit([(q[0][0],q[1][0]) for q in o["probes"]],p);best=(-1,)
+    for S0 in range(p):
+        b=(c-S0)%p;g=0
+        for xs,ys in o["probes"]:
+            S=S0
+            for x,y in zip(xs,ys): g+=(a*x+b+S-y)%p==0;S=(k1*S+k2*x+y)%p
+        best=max(best,(g,S0,b))
+    print(n,best);_,S,b=best;out=""
+    for y in o["target"]: x=(y-b-S)*pow(a,-1,p)%p;out+=chr(x);S=(k1*S+k2*x+y)%p
+    print(chk(r,out));return out
+
+@solver("Threefold Budget")
+def budget(r):
+    o=J(r);I=sorted(o["items"],key=lambda q:q["id"]);n=len(I)
+    def sums(v):
+        a=np.zeros(1,np.int32)
+        for x in v: a=np.concatenate([a,a+x])
+        return a
+    ok=np.ones(1<<n,bool)
+    for d,B in enumerate(o["budgets"]): ok&=sums([q["costs"][d] for q in I])<=B
+    V=np.where(ok,sums([q["value"] for q in I]),-1);m=int(V.max())
+    L=min([I[i]["id"] for i in range(n) if int(k)>>i&1] for k in np.where(V==m)[0]);return f"{m}|"+",".join(L)
+@solver("Feedback Alphabet")
+def feedback(r):
+    import re
+    o=J(r);p=int(re.search(r"mod (\d+)",r["specification"]).group(1));lo,hi=map(int,re.search(r"period (\d+).(\d+)",r["specification"]).groups());best=(-1,)
+    for a in range(p):
+        for n in range(lo,hi+1):
+            V=[Counter() for _ in range(n)]
+            for m,c in o["probes"]:
+                for i in range(1,len(m)): V[i%n][(c[i]-m[i]-a*c[i-1])%p]+=1
+            g=sum(v.most_common(1)[0][1] for v in V)
+            if g>best[0]: best=(g,a,n,[v.most_common(1)[0][0] for v in V])
+    g,a,n,k=best;s=Counter((c[0]-m[0]-k[0])%p for m,c in o["probes"]).most_common(1)[0][0];print(best,s,len(o["probes"])*63)
+    out="";c1=None
+    for i,c in enumerate(o["target"]): out+=chr((c-k[i%n]-(s if i==0 else a*c1))%p);c1=c
+    print(chk(r,out));return out
+
+def frame_fit(pairs,ratios):
+    """b->a: a[j]=q*s*b[i]+off jointly; pairs [(a,b)]; returns (count,[(i,coef,off)]*3)"""
+    best=(0,None)
+    for q in ratios:
+        for pm in itertools.permutations(range(3)):
+            for sg in itertools.product((1,-1),repeat=3):
+                off,c=Counter(tuple(a[j]-q*sg[j]*b[pm[j]] for j in range(3)) for a,b in pairs).most_common(1)[0]
+                if c>best[0]: best=(c,[(pm[j],q*sg[j],off[j]) for j in range(3)])
+    return best
+def fapply(T,b): return tuple(c*b[i]+o for i,c,o in T)
+def fcompose(T,U): return [(U[i][0],c*U[i][1],c*U[i][2]+o) for i,c,o in T]   # T after U
+def finv(T):
+    r=[None]*3
+    for j,(i,c,o) in enumerate(T): r[i]=(j,Fraction(1)/c,-Fraction(o)/c)
+    return r
+@solver("Relative Datum")
+def datum(r):
+    o=obs(r);c=o["relative-control.json"];b=o["beacon-ranges.json"];rat=sorted({Fraction(x,y) for x in c["scales"] for y in c["scales"]});E=defaultdict(list)
+    for t in c["ties"]: E[t["a"],t["b"]].append(t)
+    F={k:frame_fit([(t["a_local"],t["b_local"]) for t in v],rat) for k,v in E.items()};print({k:v[0] for k,v in F.items()})
+    G={c["global_frame"]:[(i,Fraction(1),Fraction(0)) for i in range(3)]}
+    while len(G)<len(c["frames"]):
+        for (a,d),(n,T) in F.items():
+            if a in G and d not in G: G[d]=fcompose(G[a],T)
+            elif d in G and a not in G: G[a]=fcompose(G[d],finv(T))
+    bad=sorted(t["id"] for t in c["ties"] if fapply(G[t["a"]],t["a_local"])!=fapply(G[t["b"]],t["b_local"]))
+    S=[(s["id"],tuple(int(v) for v in fapply(G[s["frame"]],s["local"])),s["squared_range"]) for s in b["stations"]]
+    P=np.array([s[1] for s in S],float);d=np.array([s[2] for s in S],float);lo,hi=b["bounds"];h={}
+    q=(P**2).sum(1)-d
+    for I in itertools.combinations(range(len(S)),4):
+        I=list(I);A=2*(P[I[1:]]-P[I[0]])
+        if abs(np.linalg.det(A))<1: continue
+        x=np.linalg.solve(A,q[I[1:]]-q[I[0]]);z=np.round(x)
+        if np.abs(x-z).max()>1e-3 or z.min()<lo or z.max()>hi: continue
+        z=tuple(int(v) for v in z)
+        if z not in h: h[z]=[s[0] for s in S if sum((a-e)**2 for a,e in zip(z,s[1]))!=s[2]]
+    g=[(z,v) for z,v in h.items() if len(S)-len(v)==b["genuine_ranges"]];print(len(bad),g);assert len(g)==1
+    return ",".join(map(str,g[0][0]))+"|"+",".join(bad)+"|"+",".join(sorted(g[0][1]))
+def tone_sums(s,fs,freqs):
+    t=np.arange(len(s))/fs;return np.array([np.concatenate([[0],np.cumsum(s*np.exp(-2j*np.pi*f*t))]) for f in freqs])
+@solver("Spectrum Card")
+def speccard(r):
+    o=obs(r);c=o["terminal-card.json"];x,fs=wavread(o["training.wav"]);x=x[:,0];tr=c["training_symbols"];n=len(tr);D=len(x)/n;f=D/c["nominal_training_samples"];print("D",D,"f",f)
+    cand=c["nominal_frequency_candidates"];A=c["alphabet"];C=tone_sums(x,fs,[v/f for v in cand]);e=np.round(np.arange(n+1)*D).astype(int)
+    M=np.abs(C[:,e[1:]]-C[:,e[:-1]]);bk={};q=[]
+    for k,ch in enumerate(tr):
+        z=np.argsort(-M[:,k]);bk[ch]=tuple(sorted((int(z[0]),int(z[1]))));q.append(M[z[1],k]/M[z[2],k])
+    print("min margin",min(q));assert len(set(bk.values()))==n
+    y,fs=wavread(o["recording.wav"]);y=y[:,0];C=tone_sums(y,fs,[v/f for v in cand]);N=len(c["sync"])+c["payload_symbols"]+7;res=set()
+    lo=np.array([bk[a][0] for a in A]);hi=np.array([bk[a][1] for a in A])
+    for dl in c["actual_duration_delta_candidates"]:
+        for sh in (D-dl,D,D-dl/2):
+            for od in ((sh,sh+dl),(sh+dl,sh)):
+                ed=np.cumsum([0]+[od[k%2] for k in range(N)])
+                for s0 in range(c["start_interval"][0],c["start_interval"][1]+1,10):
+                    e=np.round(ed+s0).astype(int)
+                    if e[-1]>C.shape[1]+60: continue
+                    e=np.minimum(e,C.shape[1]-1);M=np.abs(C[:,e[1:]]-C[:,e[:-1]]);sy="".join(A[i] for i in (M[lo]+M[hi]).argmax(0))
+                    if not sy.startswith(c["sync"]): continue
+                    m=sy[len(c["sync"]):-7];k=0
+                    for ch in sy[-7:]: k=k*32+A.index(ch)
+                    if k==zlib.crc32(m.encode()): res.add(m)
+    print(res);assert len(res)==1
+    return res.pop()+"|"+",".join(f"{cand[bk[a][0]]}/{cand[bk[a][1]]}" for a in A)
+
+def ascii_slice(r,out):
+    import re
+    n,off=map(int,re.search(r"the (\d+) ASCII bytes at zero-based offset (\d+)",r["specification"]).groups());return out[off:off+n].decode()
+@solver("Adjacent Powers")
+def adjp(r):
+    o=J(r);inv={c:b for a,b,c in o["probes"]};a=",".join(str(inv[t]) for t in o["target"]);print(chk(r,a));return a
+
+def nullspace_mod(A,p):
+    M=[[int(v)%p for v in q] for q in A];n=len(M[0]);r=0;pv=[]
+    for c in range(n):
+        k=next((i for i in range(r,len(M)) if M[i][c]),None)
+        if k is None: continue
+        M[r],M[k]=M[k],M[r];iv=pow(M[r][c],-1,p);M[r]=[v*iv%p for v in M[r]]
+        for i in range(len(M)):
+            if i!=r and M[i][c]: f=M[i][c];M[i]=[(a-f*b)%p for a,b in zip(M[i],M[r])]
+        pv.append(c);r+=1
+        if r==len(M): break
+    out=[]
+    for f in range(n):
+        if f in pv: continue
+        v=[0]*n;v[f]=1
+        for i,c in enumerate(pv): v[c]=-M[i][f]%p
+        out.append(v)
+    return out
+@solver("Two Half-Rounds")
+def halfr(r):
+    o=J(r);F=defaultdict(Counter);G=defaultdict(Counter)
+    for x,y in o["probes"]: F[x&15][(x^y)>>4]+=1;G[y>>4][(x^y)&15]+=1
+    F={k:v.most_common(1)[0][0] for k,v in F.items()};G={k:v.most_common(1)[0][0] for k,v in G.items()};out=""
+    for y in o["target"]: L,R=y>>4,y&15;R^=G[L];L^=F[R];out+=chr(L*16+R)
+    print(chk(r,out));return out
+@solver("Projective Alphabet")
+def proj(r):
+    o=J(r);p=o["p"];h=lambda v:(1,0) if v==p else (v,1);Q=[(h(a),h(b)) for a,b in o["probes"]];rng=random.Random(1);best=(0,)
+    row=lambda q:[q[1][1]*q[0][0],q[1][1]*q[0][1],-q[1][0]*q[0][0],-q[1][0]*q[0][1]]
+    R=[row(q) for q in Q]
+    for _ in range(3000):
+        ns=nullspace_mod(rng.sample(R,3),p)
+        if len(ns)!=1: continue
+        m=ns[0]
+        if (m[0]*m[3]-m[1]*m[2])%p==0: continue
+        g=sum(sum(a*b for a,b in zip(m,q))%p==0 for q in R)
+        if g>best[0]: best=(g,m)
+    print(best);a,b,c,d=best[1];out=""
+    for y in o["target"]:
+        U,V=h(y);X=(d*U-b*V)%p;Z=(-c*U+a*V)%p;out+=chr(X*pow(Z,-1,p)%p)
+    print(chk(r,out));return out
+
+@solver("Phase Mesh")
+def mesh(r):
+    o=J(r);p=o["modulus"];N=o["nodes"];ix={n:i for i,n in enumerate(N)};n=len(N);D=np.zeros((n,n),int)
+    for q in o["readings"]: a,b=ix[q["a"]],ix[q["b"]];D[a,b]=q["delta"]%p;D[b,a]=-q["delta"]%p
+    a0=ix[o["anchor"][0]];ph=np.array([Counter(((D[a0]+D[:,b])%p).tolist()).most_common(1)[0][0] for b in range(n)]);ph=(ph+o["anchor"][1])%p;ph[a0]=o["anchor"][1]
+    for _ in range(20):
+        nw=np.array([Counter(int(v) for c,v in enumerate((ph+D[:,b])%p) if c!=b).most_common(1)[0][0] for b in range(n)]);nw[a0]=o["anchor"][1]
+        if (nw==ph).all(): break
+        ph=nw
+    bad=sorted(q["id"] for q in o["readings"] if (ph[ix[q["b"]]]-ph[ix[q["a"]]]-q["delta"])%p);print(len(bad),o["faults"]);assert len(bad)==o["faults"]
+    return ",".join(map(str,ph))+"|"+",".join(bad)
+def gf2_ransac(rows,n,iters=4000,seed=1,target=None):
+    """rows [(mask,bit)], returns (errors, sol) with minimal errors"""
+    rng=random.Random(seed);best=(len(rows)+1,None)
+    for _ in range(iters):
+        piv={};
+        for k in rng.sample(range(len(rows)),len(rows)):
+            m,b=rows[k];v=m|(b<<n)
+            while v&((1<<n)-1):
+                c=(v&((1<<n)-1)).bit_length()-1
+                if c in piv: v^=piv[c]
+                else: piv[c]=v;break
+            if len(piv)==n: break
+        x=0
+        for c in sorted(piv):
+            v=piv[c]
+            if ((v>>n)^bin(v&x&((1<<c)-1)).count("1"))&1: x|=1<<c
+        e=sum((bin(m&x).count("1")&1)!=b for m,b in rows)
+        if e<best[0]: best=(e,x)
+        if target is not None and best[0]<=target: break
+    return best
+@solver("Nonlinear Parity")
+def nlp(r):
+    o=J(r);w=o["width"];mon=[()]+[(i,) for i in range(w)]+list(itertools.combinations(range(w),2))
+    def ev(x): return sum(1<<k for k,m in enumerate(mon) if all(x>>i&1 for i in m))
+    S=[];q=[]
+    for b in range(w):
+        e,x=gf2_ransac([(ev(a),y>>b&1) for a,y in o["examples"]],len(mon),400);S.append(x);q.append(e)
+    T=[sum((bin(ev(x)&S[b]).count("1")&1)<<b for b in range(w)) for x in range(1<<w)];print(q);assert len(set(T))==1<<w
+    inv={v:k for k,v in enumerate(T)};m=bytes(inv[c] for c in o["ciphertext"]);assert zlib.crc32(m)==o["crc32"]
+    return m.decode()+"|"+bytes(T).hex()
+
+def ibwt_all(L):
+    n=len(L);T=sorted(range(n),key=lambda i:(L[i],i))
+    # T[row] = row index of the rotation starting one char later
+    for s in range(n):
+        out=bytearray();k=s
+        for _ in range(n): k=T[k];out.append(L[k])
+        yield bytes(out)
+@solver("Textile Codec")
+def textile(r):
+    o=obs(r);c=o["archive-card.json"];cal=o["codec-calibration.json"];tb=[None]*len(cal["possible_characters"])
+    for w in cal["witnesses"]: tb[w["index"]]=Counter(w["observations"]).most_common(1)[0][0]
+    assert len(set(tb))==len(tb);B=defaultdict(set)
+    for k,b in o.items():
+        if not k.startswith("weaves/"): continue
+        crc,sz,prev=struct.unpack(">IHB",b[:7]);t=list(tb);L=bytearray();q=b[7:]
+        try:
+            for i in range(0,len(q),2):
+                n,ix=q[i],q[i+1]
+                if n==0: raise ValueError
+                for _ in range(n): ch=t.pop(ix);t.insert(0,ch);L.append(ch)
+        except (ValueError,IndexError): continue
+        if len(L)!=sz: continue
+        for p in set(ibwt_all(bytes(L))):
+            if zlib.crc32(p)==crc and p[2:3]==b"|" and p[:2].isdigit(): B[int(p[:2])].add((crc,prev,p))
+    n=c["parts"];print({k:len(v) for k,v in sorted(B.items())});sol=set();base=min(B)
+    def rec(i,crc,acc):
+        if i<0:
+            m=b"".join(a[3:] for a in acc);w=b"".join(acc)
+            for z in (m,w):
+                if hashlib.sha256(z).hexdigest()==c["archive_sha256"]: sol.add(m)
+            return
+        for (cr,pv,p) in B[base+i]:
+            if cr==crc if i==n-1 else cr&255==crc: rec(i-1,pv,[p]+acc)
+    rec(n-1,c["terminal_crc32"],[]);print(len(sol));assert len(sol)==1;return sol.pop().decode()
+
+@solver("Rotated Bit Bus")
+def bitbus(r):
+    o=J(r);w=32;P=o["probes"];T=[max((sum((a>>i&1)^(b>>j&1)==m for a,b in P),i,m) for i in range(w) for m in (0,1)) for j in range(w)]
+    print(min(t[0] for t in T),len(P));assert len({t[1] for t in T})==w;out=b""
+    for v in o["target"]: out+=sum(((v>>j&1)^m)<<i for j,(_,i,m) in enumerate(T)).to_bytes(4,"little")
+    a=out.decode();print(chk(r,a));return a
+
+@solver("Causal Order")
+def causal(r):
+    o=J(r);E=o["events"];n=len(E);pre=[tuple(p) for p in o["precedence"]]
+    suc=defaultdict(set);prd=defaultdict(set)
+    for a,b in pre: suc[a].add(b);prd[b].add(a)
+    def clo(g,e,s):
+        for x in g[e]:
+            if x not in s: s.add(x);clo(g,x,s)
+        return s
+    lo={e:len(clo(prd,e,set())) for e in E};hi={e:n-1-len(clo(suc,e,set())) for e in E};G=[]
+    for g in o["groups"]:
+        m=sorted(g["members"]);k=len(m);L=[]
+        for c in itertools.combinations(range(n),k):
+            if sum(c)!=g["slot_sum"]: continue
+            for q in itertools.permutations(c):
+                if sum((i+1)*v for i,v in enumerate(q))!=g["weighted"] or not all(lo[e]<=v<=hi[e] for e,v in zip(m,q)): continue
+                d=dict(zip(m,q))
+                if all(d[a]<d[b] for a,b in pre if a in d and b in d): L.append(d)
+        G.append(L)
+    print([len(g) for g in G]);G.sort(key=len);sol=[]
+    def rec(i,pos,used):
+        if i==len(G):
+            s=",".join(sorted(E,key=pos.get))
+            if zlib.crc32(s.encode())==o["order_crc32"]: sol.append(s)
+            return
+        for d in G[i]:
+            if used&set(d.values()): continue
+            q={**pos,**d}
+            if all(q[a]<q[b] for a,b in pre if (a in d or b in d) and a in q and b in q): rec(i+1,q,used|set(d.values()))
+    rec(0,{},set());print(len(sol));assert len(sol)==1;return sol[0]
+@solver("Fragmented Seating")
+def seating(r):
+    o=J(r);N=o["names"];n=len(N);C=defaultdict(list)
+    assert {c["kind"] for c in o["constraints"]}<={"distance","before","parity","gap"}
+    f={"distance":lambda a,b,v:abs(a-b)==v,"before":lambda a,b,v:a<b,"parity":lambda a,b,v:abs(a-b)%2==v,"gap":lambda a,b,v:abs(a-b)>=v}
+    for c in o["constraints"]: C[max(N.index(c["a"]),N.index(c["b"]))].append(c)
+    sol=[]
+    def rec(i,p):
+        if i==n: sol.append(dict(p));return
+        for s in range(n):
+            if s in p.values(): continue
+            p[N[i]]=s
+            if all(f[c["kind"]](p[c["a"]],p[c["b"]],c.get("value")) for c in C[i]): rec(i+1,p)
+            del p[N[i]]
+    rec(0,{});print(len(sol));assert len(sol)==1;return ",".join(sorted(N,key=sol[0].get))
+
+@solver("Black Pendulum: Phantom Clock")
+def pendulum(r):
+    o=J(r);I=o["impulses"];n=len(I);lo,hi=o["final_velocity_bounds"];d0,d1=o["divisors"]
+    V,D=[a.ravel() for a in np.meshgrid(np.arange(lo,hi+1),np.arange(d0,d1+1))];x=np.full(V.shape,o["final_position"],np.int64);v=V.astype(np.int64);X=np.zeros((n,len(x)),np.int64)
+    for t in range(n-1,-1,-1): X[t]=x;x=x-v;v=v-I[t]+x//D
+    a,b=o["initial_x_bounds"];c,e=o["initial_v_bounds"];ok=np.where((x>=a)&(x<=b)&(v>=c)&(v<=e))[0];R=o["readings"];sol=set()
+    for j in ok:
+        for k in range(o["clock_shifts"][0],o["clock_shifts"][1]+1):
+            for g in o["gain_options"]:
+                z=[q["sensor"]-g*int(X[q["tick"]+k,j]) if 0<=q["tick"]+k<n else None for q in R]
+                if None in z: continue
+                bi,m=Counter(z).most_common(1)[0]
+                if m==len(R)-o["corrupt_count"] and o["bias_bounds"][0]<=bi<=o["bias_bounds"][1]:
+                    sol.add(f"{x[j]},{v[j]},{D[j]},{V[j]},{k},{g},{bi}|"+",".join(map(str,sorted(q["tick"] for q,w in zip(R,z) if w!=bi))))
+    print(len(ok),sol);assert len(sol)==1;return sol.pop()
+
+def rol8(v,k): k%=8;return ((v<<k)|(v>>(8-k)))&255
+def vm_fwd(R,ins,N,nm):
+    n=len(R)
+    for op,a,b in ins:
+        q=nm[op];a%=n
+        if q=="XOR": R[a]^=b
+        elif q=="ADD": R[a]=(R[a]+b)&255
+        elif q=="ROL": R[a]=rol8(R[a],b)
+        elif q=="SWAP": b%=n;R[a],R[b]=R[b],R[a]
+        elif q=="MIX": R[a]=(R[a]+R[b%n])&255
+        elif q=="MUL": R[a]=R[a]*(b|1)&255
+        elif q=="XORMIX": R[a]^=R[b%n]
+        else: raise KeyError(q)
+    return R
+def vm_rev(R,ins,nm):
+    n=len(R)
+    for op,a,b in reversed(ins):
+        q=nm[op];a%=n
+        if q in("XOR","ROL","SWAP","XORMIX","MUL","ADD","MIX") and q in("MIX","XORMIX"): assert a!=b%n
+        if q=="XOR": R[a]^=b
+        elif q=="ADD": R[a]=(R[a]-b)&255
+        elif q=="ROL": R[a]=rol8(R[a],-b)
+        elif q=="SWAP": b%=n;R[a],R[b]=R[b],R[a]
+        elif q=="MIX": R[a]=(R[a]-R[b%n])&255
+        elif q=="MUL": R[a]=R[a]*pow(b|1,-1,256)&255
+        elif q=="XORMIX": R[a]^=R[b%n]
+    return R
+@solver("Packed Oracle")
+def packed(r):
+    o=obs(r);f=o["assembler-fixtures.json"]["fixtures"];T=perm_xor([(q["logical"],bytes.fromhex(q["packed"])) for q in f]);print(T)
+    def un(b):
+        out=[]
+        for k in range(0,len(b),3):
+            v=[0]*3
+            for j,(_,i,m) in enumerate(T): v[i]=b[k+j]^m
+            out.append(v)
+        return out
+    c=o["compound-traces.json"];n=c["registers"];tr=[(list(bytes.fromhex(q["before"])),un(bytes.fromhex(q["packed_stream"])),bytes.fromhex(q["exported_after"])) for q in c["traces"]]
+    pr=un(o["program.bin"]);ops=sorted({i[0] for i in pr}|{i[0] for t in tr for i in t[1]});print(ops);tr.sort(key=lambda t:len(t[1]));names=["XOR","ADD","ROL","SWAP","MIX","MUL","XORMIX"];sol=[]
+    for pm in itertools.permutations(names,len(ops)):
+        nm=dict(zip(ops,pm));C=[set(range(n)) for _ in range(n)];ok=True
+        for b,ins,ex in tr:
+            R=vm_fwd(b[:],ins,n,nm)
+            if sorted(R)!=sorted(ex): ok=False;break
+            for j in range(n):
+                C[j]={i for i in C[j] if R[i]==ex[j]}
+                if not C[j]: ok=False;break
+            if not ok: break
+        if ok: sol.append((nm,C))
+    print(len(sol),[len(x) for x in sol[0][1]]);assert len(sol)==1;nm,C=sol[0];bus=[next(iter(x)) for x in C];ex=bytes.fromhex(o["terminal.json"]["exported"]);R=[0]*n
+    for j,i in enumerate(bus): R[i]=ex[j]
+    R=vm_rev(R,pr,nm)
+    return bytes(R).hex()+"|"+",".join(str(t[1]) for t in T)+"|"+",".join(str(t[2]) for t in T)+"|"+",".join(map(str,bus))+"|"+",".join(f"{k}:{nm[k]}" for k in ops)
+@solver("Twofold Inventory")
+def twofold(r):
+    o=J(r);I=o["items"];rng=np.random.default_rng(5);K=[int(v)|1 for v in rng.integers(1,2**62,2+len(o["class_counts"]))];M=(1<<64)-1
+    key=lambda m,f,cs:(m*K[0]+f*K[1]+sum(c*k for c,k in zip(cs,K[2:])))&M
+    v=[key(q["mass"],q["flux"],[int(q["class"]==c) for c in range(len(o["class_counts"]))]) for q in I];h=len(I)//2
+    def sums(v):
+        a=np.zeros(1,np.uint64)
+        for x in v: a=np.concatenate([a,a+np.uint64(x)])
+        return a
+    A=sums(v[:h]);B=np.uint64(key(o["total_mass"],o["total_flux"],o["class_counts"]))-sums(v[h:]);w,i,j=np.intersect1d(A,B,return_indices=True);print(len(w));assert len(w)==1
+    k=int(i[0])|int(j[0])<<h;S=[q for t,q in enumerate(I) if k>>t&1];assert sum(q["mass"] for q in S)==o["total_mass"] and sum(q["flux"] for q in S)==o["total_flux"]
+    return ",".join(sorted(q["id"] for q in S))
+
+def rle_xor(b,cv):
+    out=bytearray()
+    if len(b)%2: return None
+    for i in range(0,len(b),2):
+        c,v=(b[i],b[i+1]) if cv else (b[i+1],b[i])
+        if c==0: return None
+        out+=bytes([v])*c
+    p=0;res=bytearray()
+    for v in out: p^=v;res.append(p)
+    return bytes(res)
+@solver("Archive of Echoes: Broken Directory")
+def archive(r):
+    o=obs(r);c=o["directory-card.json"];n=c["blocks"];S=set()
+    for k,b in o.items():
+        if not k.startswith("fragments/"): continue
+        for rev in "AB":
+            if rev=="A": tag,od,L,crc=struct.unpack("<BBHI",b[:8])
+            else: crc,od,tag,L=struct.unpack(">IBBH",b[:8])
+            if L>len(b)-8: continue
+            w=(tag^(od*29))&255
+            for pl in {b[8:8+L]}:
+                p=rle_xor(bytes(v^w for v in pl),rev=="A")
+                if p is not None and zlib.crc32(p)==crc: S.add((od,tag,crc,p))
+    print(len(S),Counter(s[0] for s in S));by=defaultdict(list)
+    for s in S: by[s[0],s[2]&255].append(s)
+    # forward reachability to prune, then backward DFS
+    reach=[{s for s in S if s[0]==0 and s[1]==0}]
+    for i in range(1,n): t={s[2]&255 for s in reach[-1]};reach.append({s for s in S if s[0]==i%8 and s[1] in t})
+    sol=set();cnt=0
+    def rec(i,s,acc):
+        nonlocal cnt
+        acc=[s[3]]+acc
+        if i==0:
+            cnt+=1;m=b"".join(acc)
+            if hashlib.sha256(m).hexdigest()==c["archive_sha256"]: sol.add(m)
+            return
+        for q in by[(i-1)%8,s[1]]:
+            if q in reach[i-1] and not sol: rec(i-1,q,acc)
+    for s in reach[n-1]:
+        if s[2]==c["terminal_crc32"]: rec(n-1,s,[])
+    print("paths",cnt,len(sol));assert len(sol)==1;return sol.pop().decode()
+
+@solver("Frozen Recurrence")
+def frozen(r):
+    o=J(r);p=o["modulus"];k=o["order"];T=o["traces"];R=[(t[:k][::-1],t[k]) for t in T];rng=random.Random(1);best=(0,)
+    for _ in range(2000):
+        s=rng.sample(R,k);x=solve_mod([a for a,_ in s],[b for _,b in s],p)
+        if x is None: continue
+        g=0
+        for t in T:
+            h=t[:k];e=0
+            for v in t[k:]: w=sum(c*q for c,q in zip(x,h[::-1]))%p;e+=w!=v;h=h[1:]+[w]
+            g+=e==1
+            if e>1: break
+        if g>best[0]: best=(g,x)
+        if g==len(T): break
+    print(best);assert best[0]==len(T);x=best[1];h=o["terminal_seed"][:];out=[]
+    for _ in range(o["forecast_count"]): w=sum(c*q for c,q in zip(x,h[::-1]))%p;out.append(w);h=h[1:]+[w]
+    return ",".join(map(str,x))+"|"+",".join(map(str,out))
+
+@solver("Reversible Loom")
+def loom(r):
+    o=J(r);w=o["width"];M=(1<<w)-1
+    def F(B,rule):
+        L=((B<<1)|(B>>(w-1)))&M;R=((B>>1)|(B<<(w-1)))&M;out=0   # bit i's left neighbour is bit i-1
+        for k in range(8):
+            if rule>>k&1: out|=(L if k&4 else ~L)&(B if k&2 else ~B)&(R if k&1 else ~R)
+        return out&M
+    rot=lambda v,k:((v<<k)|(v>>(w-k)))&M if k else v   # integer rotate-left
+    S=[]
+    for rule in range(256):
+        ks=set(range(w))
+        for c in o["calibration"]:
+            A,B=c["initial"]
+            for _ in range(c["steps"]): A,B=B,A^F(B,rule)
+            ks={k for k in ks if [rot(A,k),rot(B,k)]==c["exported"]}
+            if not ks: break
+        S+=[(rule,k) for k in ks]
+    print(S);assert len(S)==1;rule,k=S[0];A,B=[rot(v,(w-k)%w) for v in o["exported_terminal"]]
+    for _ in range(o["main_steps"]): A,B=B^F(A,rule),A
+    return f"{rule},{k},{A},{B}"
+@solver("Quiet Carrier: Overlapping Frames")
+def quiet(r):
+    o=obs(r);c=o["receiver.json"];x=np.frombuffer(o["capture.i16"],"<i2").astype(float);p=np.sign(np.frombuffer(o["pilot.i16"],"<i2").astype(int))
+    rl=[len(list(g)) for _,g in itertools.groupby(p.tolist())];tm=[]
+    for b in c["base_candidates"]:
+        for q in c["extra_period_candidates"]:
+            if all(v==b+((i+1)%q==0) for i,v in enumerate(rl[:-1])): tm.append((b,q))
+    print(tm);assert len(tm)==1;b,q=tm[0];sy=[int(v) for v in c["sync"]];nb=c["payload_bytes"]*14;N=len(sy)+nb;res=set()
+    ln=np.array([b+((i+1)%q==0) for i in range(31*N)]);e=np.r_[0,np.cumsum(ln)];cs=np.r_[0,np.cumsum(x)];cand=[]
+    for ci,code in enumerate(c["chip_candidates"]):
+        code=np.array(code);n=len(code)
+        for s in range(c["start_interval"][0],c["start_interval"][1]+1):
+            if s+e[len(sy)*n]>=len(cs): continue
+            ch=np.diff(cs[s+e[:len(sy)*n+1]]).reshape(-1,n)@code;v=float((ch*(2*np.array(sy)-1)).sum());cand.append((abs(v),v,ci,s))
+    cand.sort(reverse=True);print(cand[:4])
+    for _,v,ci,s in cand[:40]:
+        code=np.array(c["chip_candidates"][ci]);ed=np.minimum(s+e,len(cs)-1);bits=(np.diff(cs[ed]).reshape(-1,len(code))@code*np.sign(v)>0).astype(int)
+        if (bits[:len(sy)]!=sy).any(): continue
+        pb=bits[len(sy):];K=nb//7;cw=pb.reshape(7,K).T;nib=[ham74(w) for w in cw];by=bytes(nib[i]*16+nib[i+1] for i in range(0,K,2))
+        if zlib.crc32(by[:-4])==int.from_bytes(by[-4:],"big"): res.add(by[:-4])
+    print(res);assert len(res)==1;return res.pop().decode()
+def ham74(cw):
+    cw=[int(v) for v in cw];s=0
+    for i,b in enumerate(cw,1):
+        if b: s^=i
+    if s: cw[s-1]^=1
+    return cw[2]*8+cw[4]*4+cw[5]*2+cw[6]
+
+def crt(rs,ms):
+    x=0;M=1
+    for r,m in zip(rs,ms): x+=M*((r-x)*pow(M,-1,m)%m);M*=m
+    return x,M
+@solver("Residue Chronicle")
+def residue(r):
+    o=obs(r);C={}
+    for c in o["channel-calibration.json"]["channels"]:
+        a,b,g=affine_fit(c["test_vectors"],c["modulus"]);assert g==len(c["test_vectors"])-o["channel-calibration.json"]["faults_per_channel"];C[c["channel"]]=(a,b,c["modulus"])
+    q=o["captures.json"];R=[(c["channel"],(c["captured"]-C[c["channel"]][1])*pow(C[c["channel"]][0],-1,C[c["channel"]][2])%C[c["channel"]][2],C[c["channel"]][2]) for c in q["records"]]
+    rng=random.Random(1);n=len(R)
+    for t in range(200000):
+        s=rng.sample(R,16);x,M=crt([a[1] for a in s],[a[2] for a in s])
+        if x>>q["bit_limit"] : continue
+        bad=[a[0] for a in R if x%a[2]!=a[1]]
+        if len(bad)==q["faults"] and hashlib.sha256(x.to_bytes((q["bit_limit"]+7)//8,"big")).hexdigest()==q["sha256"]: print(t);return f"{x}|"+",".join(sorted(bad))
+@solver("Balanced Severance")
+def sever(r):
+    o=J(r);n=o["vertices"];m=np.arange(1<<(n-1),dtype=np.int64)*2+1
+    pc=lambda a:sum((a>>i)&1 for i in range(n))
+    m=m[pc(m)==o["left_size"]]
+    for g in o["quotas"]: m=m[pc(m&sum(1<<v for v in g["vertices"]))==g["left_count"]]
+    c=np.zeros(len(m),np.int64)
+    for a,b,w in o["edges"]: c+=w*(((m>>a)^(m>>b))&1)
+    k=c.min();L=min([i for i in range(n) if int(v)>>i&1] for v in m[c==k]);return f"{k}|"+",".join(map(str,L))
+
+def mod_ransac(A,b,p,need,iters=20000,seed=1):
+    """rows A x=b mod p with at least `need` satisfied rows"""
+    A=[[int(v)%p for v in q] for q in A];b=[int(v)%p for v in b];n=len(A[0]);rng=random.Random(seed);NA=np.array(A,dtype=np.int64);nb=np.array(b,dtype=np.int64);best=(0,None)
+    for _ in range(iters):
+        s=rng.sample(range(len(A)),n)
+        if len(nullspace_mod([A[i] for i in s],p)): continue
+        x=solve_mod([A[i] for i in s],[b[i] for i in s],p)
+        g=int((((NA*np.array(x,dtype=np.int64))%p).sum(1)%p==nb).sum())
+        if g>best[0]: best=(g,x)
+        if best[0]>=need: break
+    return best
+def vm_infer(tr,n,ops):
+    """tr: (before list, instrs, exported) -> (opcode names, bus)"""
+    tr=sorted(tr,key=lambda t:len(t[1]));names=["XOR","ADD","ROL","SWAP","MIX","MUL","XORMIX"];sol=[]
+    for pm in itertools.permutations(names,len(ops)):
+        nm=dict(zip(ops,pm));C=[set(range(n)) for _ in range(n)];ok=True
+        for b,ins,ex in tr:
+            R=vm_fwd(b[:],ins,n,nm)
+            if sorted(R)!=sorted(ex): ok=False;break
+            for j in range(n):
+                C[j]={i for i in C[j] if R[i]==ex[j]}
+                if not C[j]: ok=False;break
+            if not ok: break
+        if ok: sol.append((nm,C))
+    assert len(sol)==1 and all(len(c)==1 for c in sol[0][1]),(len(sol));return sol[0][0],[next(iter(c)) for c in sol[0][1]]
+@solver("Clockwork Oracle: Scrambled Register Bus")
+def clockwork(r):
+    o=obs(r);c=o["calibration.json"];n=c["registers"];q=o["program.json"];tr=[(list(bytes.fromhex(t["before"])),t["instructions"],bytes.fromhex(t["exported_after"])) for t in c["compound_traces"]]
+    ops=sorted({i[0] for i in q["instructions"]}|{i[0] for t in tr for i in t[1]});nm,bus=vm_infer(tr,n,ops);R=[0]*n;ex=bytes.fromhex(q["exported_terminal"])
+    for j,i in enumerate(bus): R[i]=ex[j]
+    R=vm_rev(R,q["instructions"],nm);return bytes(R).hex()+"|"+",".join(map(str,bus))+"|"+",".join(f"{k}:{nm[k]}" for k in ops)
+@solver("Composite Register")
+def composite(r):
+    o=J(r);p=o["p"];P=o["probes"];n=len(P[0][0]);A=[a+[1] for a,_ in P];M=[]
+    for j in range(n): g,x=mod_ransac(A,[b[j] for _,b in P],p,len(P),800);M.append(x);print(g,end=" ")
+    out=[]
+    for t in o["target"]: out+=solve_mod([m[:n] for m in M],[v-m[n] for v,m in zip(t,M)],p)
+    while out and out[-1]==0: out.pop()
+    a="".join(map(chr,out));print(chk(r,a));return a
+
+@solver("Feedback Cell")
+def fbcell(r):
+    o=J(r);p=o["p"];P=o["probes"];g,(a,b)=mod_ransac([[s,i] for s,i,_ in P],[t for *_,t in P],p,len(P),500);S=o["terminal"];print(g,len(P))
+    for i in reversed(o["inputs"]): S=(S-b*i)*pow(a,-1,p)%p
+    print(chk(r,str(S)));return str(S)
+@solver("Residue Mirror")
+def resmir(r):
+    o=J(r);C=[]
+    for p,s,m,a,b,q,c in o["rows"]: C.append([v for v in range(p) if (v*v-s*v+m)%p==0 and (a*v*v+b*v-q)%p==0 and (v**3+3*v+5-c)%p==0])
+    print([len(c) for c in C]);ms=[q[0] for q in o["rows"]]
+    for rs in itertools.product(*C):
+        x,_=crt(rs,ms)
+        if x<2**105 and chk(r,str(x)): return str(x)
+
+@solver("Latent Channel")
+def latent(r):
+    o=J(r);T=o["transition_cost"];E=o["emission_cost"];O=o["observations"];K=len(T);n=len(O);INF=10**9
+    B=[0 if j==o["terminal"] else INF for j in range(K)];S=[B]
+    for t in range(n-1,0,-1): B=[min(T[i][j]+E[j][O[t]]+B[j] for j in range(K)) for i in range(K)];S.append(B)
+    S=S[::-1];i=o["start"];tot=0;out=""
+    for t in range(n):
+        c=[T[i][j]+E[j][O[t]]+S[t][j] for j in range(K)];j=c.index(min(c))
+        if t==0: opt=min(c)
+        tot+=T[i][j]+E[j][O[t]];out+=o["states"][j];i=j
+    assert tot==opt;return f"{tot}|{out}"
+
+def mitm(vals,target):
+    """vals: list of ints <2^62 (packed), returns index lists with exact packed sum"""
+    h=len(vals)//2
+    def sums(v):
+        a=np.zeros(1,np.int64)
+        for x in v: a=np.concatenate([a,a+x])
+        return a
+    A=sums(vals[:h]);B=target-sums(vals[h:]);ia=np.argsort(A,kind="stable");SA=A[ia];lo=np.searchsorted(SA,B,"left");hi=np.searchsorted(SA,B,"right");res=[]
+    for j in np.where(hi>lo)[0]:
+        for k in ia[lo[j]:hi[j]]:
+            m=int(k)|int(j)<<h;res.append([i for i in range(len(vals)) if m>>i&1])
+    return res
+@solver("Subset Transcript")
+def subsett(r):
+    import re
+    o=J(r);k=int(re.search(r"exactly (\d+) set",r["specification"]).group(1));W=o["weights"];assert sum(W)<1<<36
+    S=mitm([w+((i+1)**3<<36)+(1<<56) for i,w in enumerate(W)],o["sum"]+(o["check"]<<36)+(k<<56));print(len(S))
+    for s in S:
+        a=",".join(map(str,s))
+        if chk(r,a): return a
+
+@solver("Prism Matrix")
+def prism(r):
+    o=obs(r);c=o["calibration.json"];q=o["capture.json"];p=c["modulus"];n=len(q["initial_feedback"]);L=c["channel_labels"]
+    pm=[max(range(n),key=lambda i:sum(l["canonical"][i]==l["exported"][j] for l in L)) for j in range(n)];assert len(set(pm))==n
+    S=c["samples"];A=[s["stimulus"]+[1] for s in S];M=[None]*n;need=len(S)-c["sample_faults"]
+    for j in range(n):
+        g,x=mod_ransac(A,[s["exported"][j] for s in S],p,need);assert g>=need;M[pm[j]]=x
+    un=lambda e:[e[pm.index(i)] for i in range(n)]
+    bad=sorted(s["id"] for s in S if [sum(a*b for a,b in zip(m,s["stimulus"]+[1]))%p for m in M]!=un(s["exported"]));print(len(bad));assert len(bad)==c["sample_faults"]
+    pv=q["initial_feedback"];m=""
+    for b in q["blocks"]:
+        y=un(b);x=solve_mod([k[:n] for k in M],[v-k[n] for v,k in zip(y,M)],p);m+="".join(q["alphabet"][(a-f)%p] for a,f in zip(x,pv));pv=y
+    print(zlib.crc32(m.encode())==q["crc32"],m);assert zlib.crc32(m.encode())==q["crc32"];return m+"|"+",".join(bad)
+
+@solver("Sable Grammar: Fractured Dialects")
+def sable(r):
+    o=J(r);E=[(e["utterance"].split(),e["gloss"]) for e in o["examples"]]
+    # noun words share two 2-letter prefixes; the verb is the remaining word
+    pc=Counter(w[:2] for u,_ in E for w in u);pf=[p for p,_ in pc.most_common(2)]
+    def parse(u):
+        v=[w for w in u if w[:2] not in pf];n={w[:2]:w[2:] for w in u if w[:2] in pf}
+        if len(v)!=1 or len(n)!=2:   # a verb stem may look like a noun prefix
+            return None
+        return v[0],n
+    P=[(parse(u),g) for u,g in E];assert all(p for p,_ in P)
+    best=None
+    for S,O in (pf,pf[::-1]):
+        N=defaultdict(Counter);Nn=defaultdict(Counter)
+        for (v,n),g in P:
+            for k,(a,b) in ((S,(0,1)),(O,(3,4))):
+                if g[a]!="?": N[n[k]][g[a]]+=1
+                if g[b]!="?": Nn[n[k]][g[b]]+=1
+        sc=sum(c.most_common(1)[0][1] for d in (N,Nn) for c in d.values())
+        if best is None or sc>best[0]: best=(sc,S,O,N,Nn)
+    sc,S,O,N,Nn=best;print(S,O,sc,sum(sum(c.values()) for d in (N,Nn) for c in d.values()))
+    # verb = stem + tense suffix
+    T=defaultdict(Counter)
+    for (v,n),g in P: T[g[5]][v[-2:]]+=1
+    suf={c.most_common(1)[0][0]:t for t,c in T.items()};V=defaultdict(Counter)
+    for (v,n),g in P:
+        if g[2]!="?": V[v[:-2]][g[2]]+=1
+    top=lambda c:c.most_common(1)[0][0]
+    def noun(w):
+        if w in N and w in Nn: return top(N[w]),top(Nn[w])
+        # unseen inflected form: stem known from the other number
+        for a,b,num in (("il","vor","one"),("vor","il","many")):
+            if w.endswith(a) and w[:-len(a)]+b in N: return top(N[w[:-len(a)]+b]),num
+        raise KeyError(w)
+    out=[]
+    for q in o["queries"]:
+        v,n=parse(q.split());s,sn=noun(n[S]);b,bn=noun(n[O]);out.append("-".join([s,sn,top(V[v[:-2]]),b,bn,suf[v[-2:]]]))
+    return "|".join(out).lower()
+
+@solver("Hidden Dendrite")
+def dendrite(r):
+    o=J(r);C=defaultdict(Counter)
+    for a,b,h in o["replicates"]: C[frozenset((a,b))][h]+=1
+    H={k:c.most_common(1)[0][0] for k,c in C.items()};out=[]
+    for h in sorted(set(H.values())):
+        P=[k for k,v in H.items() if v==h];s=sorted(set().union(*P));out.append(f"{h}:"+",".join(s))
+        assert all(H[frozenset((a,b))]<=h for a,b in itertools.combinations(s,2))
+    assert len(out)==len(o["leaves"])-1;return ";".join(out)
+@solver("Parity Cathedral: Twin Choirs")
+def cathedral(r):
+    o=J(r);p=o["modulus"];d=o["degree_each"];e=o["bad_pairs"];R=[(q["x"],q["unordered_pair"]) for q in o["rows"] if q["unordered_pair"]]
+    S,_,b1=rational_bw([(x,sum(q)%p) for x,q in R],d,0,e,p);T,_,b2=rational_bw([(x,q[0]*q[1]%p) for x,q in R],2*d,0,e,p);assert sorted(b1)==sorted(b2) and len(b1)==e
+    S+=[0]*(d+1-len(S));s=psqrt([(a-4*c)%p for a,c in zip(pmul(S,S,p),T+[0]*(2*d+1-len(T)))],p);h=pow(2,-1,p);P=sorted([(a+t*c)*h%p for a,c in zip(S,s)] for t in (1,-1))
+    return "|".join(",".join(map(str,v)) for v in (*P,sorted(b1)))
+
+@solver("Circular Multiplication")
+def circ(r):
+    o=J(r);p=o["p"];n=len(o["probes"][0][0]);A=[];b=[]
+    for x,y in o["probes"]:
+        for i in range(n): A.append([x[(i-k)%n] for k in range(n)]);b.append(y[i])
+    g,K=mod_ransac(A,b,p,len(A)*9//10,3000);print(g,len(A));M=[[K[(i-j)%n] for j in range(n)] for i in range(n)];out=[]
+    for t in o["target"]: out+=solve_mod(M,t,p)
+    while out and out[-1]==0: out.pop()
+    a="".join(map(chr,out));print(chk(r,a));return a
+@solver("Trellis Echo")
+def trellis(r):
+    o=obs(r);c=o["known-experiments.json"];q=o["capture.json"];m=c["memory"];n=c["output_channels"];S=1<<m;par=lambda v:bin(v).count("1")&1;cnt=Counter();tot=0
+    for t in c["training"]:
+        h=0
+        for i,ch in enumerate(t["input"]):
+            x=h<<1|int(ch);h=x&(S-1);tot+=1
+            for k in range(n):
+                for mk in range(1,2*S): cnt[k,mk,par(x&mk)^int(t["output"][i*n+k])]+=1
+    MK=[max((cnt[k,mk,po],mk,po) for mk in range(1,2*S) for po in (0,1)) for k in range(n)];print(MK,tot)
+    E=[int(v) for v in q["encoded"]];L=len(E)//n;out=[[par(x&mk)^po for _,mk,po in MK] for x in range(2*S)];INF=10**9;D=[0]+[INF]*(S-1);bk=[]
+    for t in range(L):
+        N=[INF]*S;B=[0]*S;y=E[t*n:t*n+n]
+        for h in range(S):
+            if D[h]>=INF: continue
+            for b in (0,1):
+                x=h<<1|b;w=D[h]+sum(a!=z for a,z in zip(out[x],y))
+                if w<N[x&(S-1)]: N[x&(S-1)]=w;B[x&(S-1)]=x
+        D=N;bk.append(B)
+    s=0;bits=[]
+    for B in reversed(bk): x=B[s];bits.append(x&1);s=x>>1
+    bits=bits[::-1][:L-q["tail_bits"]];by=bytes(int("".join(map(str,bits[i:i+8])),2) for i in range(0,len(bits),8));print(D[0])
+    assert zlib.crc32(by[:-4])==int.from_bytes(by[-4:],"big");return by[:-4].decode()+"|"+",".join(str(k[1]) for k in MK)+"|"+"".join(str(k[2]) for k in MK)
+
+@solver("Overlapping Export")
+def overlap(r):
+    import re
+    o=J(r);w=int(re.search(r"(\d+)-cell source",r["specification"]).group(1))
+    for sg in (1,-1):
+        s={};ok=True
+        for st,k,f in o["records"]:
+            n=len(f)
+            for i,v in enumerate(f): ok&=s.setdefault((st+(i+sg*k)%n)%w,v)==v
+        if ok:
+            a=",".join(str(s[i]) for i in o["indices"]);print(sg,len(s),chk(r,a))
+            if chk(r,a): return a
+@solver("Binary Lattice")
+def binlat(r):
+    o=J(r);w=o["width"];M=[];e=[]
+    for j in range(w): g,x=gf2_ransac([(a|1<<w,b>>j&1) for a,b in o["traces"]],w+1,5000,1,o["max_faults_per_output_bit"]);M.append(x);e.append(g)
+    print(e);assert max(e)<=o["max_faults_per_output_bit"];out=[]
+    for c in o["capture"]:
+        x,ns=gf2([(m&((1<<w)-1),(c>>j&1)^(m>>w&1)) for j,m in enumerate(M)],w);assert not ns;out.append(f"{x:0{w//4}x}")
+    return ",".join(out)
+
+def bmp(b):
+    off=struct.unpack("<I",b[10:14])[0];w,h=struct.unpack("<ii",b[18:26]);assert struct.unpack("<H",b[28:30])[0]==24
+    st=(w*3+3)//4*4;a=np.frombuffer(b[off:off+st*abs(h)],np.uint8).reshape(abs(h),st)[:,:w*3].reshape(abs(h),w,3);return a[::-1] if h>0 else a
+@solver("Unglossed Register")
+def ungloss(r):
+    o=obs(r);c=o["compound-lexicon.json"];q=o["long-inscription.json"];lo,hi=c["minimum_lexeme_length"],c["maximum_lexeme_length"];C={}
+    ex=[(e["gloss"],e["encoded"]) for e in c["examples"]]
+    def splits(g,s,C):
+        out=[]
+        def rec(i,p,acc):
+            if i==len(g):
+                if p==len(s): out.append(tuple(acc))
+                return
+            for l in range(lo,hi+1):
+                w=s[p:p+l]
+                if p+l>len(s): break
+                if g[i] in C and w not in C[g[i]]: continue
+                if any((g[j]==g[i])!=(acc[j]==w) for j in range(i)): continue
+                if any(g[j]!=g[i] and (acc[j].startswith(w) or w.startswith(acc[j])) for j in range(i)): continue
+                rec(i+1,p+l,acc+[w])
+        rec(0,0,[]);return out
+    ch=True
+    while ch:
+        ch=False
+        for g,s in ex:
+            S=splits(g,s,C);assert S
+            for i,a in enumerate(g):
+                n={t[i] for t in S}
+                n=n&C[a] if a in C else n
+                if C.get(a)!=n: C[a]=n;ch=True
+        for a in C:
+            if len(C[a])==1:
+                w=next(iter(C[a]))
+                for b in C:
+                    if b!=a:
+                        n={v for v in C[b] if not v.startswith(w) and not w.startswith(v)}
+                        if n!=C[b]: C[b]=n;ch=True
+    print({a:len(v) for a,v in C.items() if len(v)>1},len(C));assert all(len(v)==1 for v in C.values()) and len(C)==len(c["symbols"])
+    D={next(iter(v)):a for a,v in C.items()};s=q["encoded"];p=0;m=""
+    while p<len(s):
+        l=next(l for l in range(lo,hi+1) if s[p:p+l] in D);m+=D[s[p:p+l]];p+=l
+    assert len(m)==q["symbol_count"] and zlib.crc32(m.encode())==q["crc32"]
+    return m+"|"+",".join(next(iter(C[a])) for a in c["symbols"])
+
+@solver("Glass Orchard: False Plates")
+def orchard(r):
+    o=obs(r);c=o["plate-card.json"];nb=c["frame_bytes"]*8;parts=defaultdict(set)
+    X,Y=[a.ravel() for a in np.meshgrid(np.arange(1,16),np.arange(1,16))]
+    for k in sorted(o):
+        if not k.endswith("-reference.bmp"): continue
+        R=bmp(o[k]);E=bmp(o[k.replace("reference","exposed")]);h,w,_=R.shape;D=((R^E)&1).astype(int)
+        F=[[(int(x),int(y)) for y,x in np.argwhere((R==np.array(f)).all(2))] for f in c["fiducial_bgr"]];nt=0
+        for ax,ay in F[0]:
+            for bx,by in F[1]:
+                for cx,cy in F[2]:
+                    u=(bx-ax,by-ay);v=(cx-ax,cy-ay)
+                    if 0 not in u or 0 not in v or u[0]*v[0]+u[1]*v[1] or abs(u[0]+u[1])!=abs(v[0]+v[1]) or u==(0,0): continue
+                    if not(0<=ax+15*u[0]+15*v[0]<w and 0<=ay+15*u[1]+15*v[1]<h): continue
+                    nt+=1;px=ax+X*u[0]+Y*v[0];py=ay+X*u[1]+Y*v[1]
+                    for off in range(3):
+                        b=D[py,px,(X+2*Y+off)%3][:nb];f=bytes(int("".join(map(str,b[i:i+8])),2) for i in range(0,nb,8))
+                        if zlib.crc32(f[:22])==int.from_bytes(f[22:],"big") and f[0]<3 and f[1]==20: parts[f[0]].add(f)
+        print(k,[len(f) for f in F],nt)
+    print(dict(parts));sol=set()
+    for t in itertools.product(*(parts[i] for i in range(3))):
+        m=b"".join(f[2:22] for f in t)
+        if c["combined_crc32"] in (zlib.crc32(m),zlib.crc32(b"".join(t))): sol.add(m)
+    assert len(sol)==1;return sol.pop().decode()
+
+@solver("Scarred Inscription")
+def scarred(r):
+    o=J(r);A=o["alphabet"];n=o["original_length"];out={}
+    def ed(a,b):
+        D=list(range(len(b)+1))
+        for i,x in enumerate(a,1):
+            p=D[0];D[0]=i
+            for j,y in enumerate(b,1): p,D[j]=D[j],min(D[j]+1,D[j-1]+1,p+(x!=y))
+        return D[-1]
+    for q in o["records"]:
+        f=set()
+        for c in sorted(q["copies"],key=len,reverse=True):
+            base={c[:i]+c[i+1:] for i in range(len(c))} if len(c)==n+1 else {c[:i]+a+c[i:] for i in range(len(c)+1) for a in A}
+            for b in base:
+                for i in range(n):
+                    p=zlib.crc32(b[:i].encode());t=b[i+1:].encode()
+                    for a in A:
+                        if zlib.crc32(t,zlib.crc32(a.encode(),p))==q["crc32"]: f.add(b[:i]+a+b[i+1:])
+            f={s for s in f if all(ed(s,k)<=2 for k in q["copies"])}
+            if f: break
+        assert len(f)==1,(q["index"],f);out[q["index"]]=f.pop()
+    return "".join(out[k] for k in sorted(out))
+
+@solver("Drift Register")
+def drift(r):
+    o=J(r);D=defaultdict(list);P={}
+    for c in o["calibration"]: D[c["device"]].append((c["reference"],c["raw"]))
+    for d,v in D.items():
+        b=(0,)
+        for g in o["gain_options"]:
+            for p in range(o["step_period_bounds"][0],o["step_period_bounds"][1]+1):
+                bi,n=Counter(y-g*t-t//p for t,y in v).most_common(1)[0]
+                if n>b[0]: b=(n,g,bi,p)
+        assert b[0]==len(v)-o["bad_per_device"];P[d]=b[1:]
+    E=[]
+    for e in o["events"]:
+        g,b,p=P[e["device"]];t0=int((e["raw"]-b)/(g+1/p));s=[t for t in range(t0-5,t0+6) if g*t+b+t//p==e["raw"]];assert len(s)==1;E.append((s[0],e["id"]))
+    assert len({t for t,_ in E})==len(E)
+    return ",".join(i for _,i in sorted(E))+"|"+";".join(f"{d}:{g},{b},{p}" for d,(g,b,p) in sorted(P.items()))
+
+@solver("State Bus")
+def statebus(r):
+    o=J(r);T={(s,y):(x,n) for s,x,y,n in o["probes"]};s=0;a=""
+    for y in o["target"]: x,s=T[s,y];a+=str(x)
+    print(chk(r,a));return a
+@solver("Congruence Matrix")
+def congr(r):
+    o=J(r);R=[];ps=[]
+    for t in o["tables"]:
+        g,x=mod_ransac([q[:-1] for q in t["rows"]],[q[-1] for q in t["rows"]],t["p"],len(t["rows"])-3,20000);print(g,end=" ");R.append(x);ps.append(t["p"])
+    a=",".join(str(crt([x[i] for x in R],ps)[0]) for i in range(len(R[0])));print(chk(r,a));return a
+
+@solver("Network Projection")
+def network(r):
+    o=J(r);N=o["nodes"];n=len(N);L=o["label_calibration"];pm=[max(range(n),key=lambda i:sum(a[i]==b[j] for a,b in L)) for j in range(n)];assert len(set(pm))==n
+    A=np.array([t["probe"] for t in o["probe_tests"]]);G=np.zeros((n,n),int);e=[]
+    for j in range(n):
+        b=np.array([t["measured"][j] for t in o["probe_tests"]]);x=l1_fit(A,b,[],[],0,1);z=np.round(x).astype(int);e.append(int((A@z!=b).sum()));G[pm[j]]=z
+    print(e);assert max(e)<=o["max_corrupt_per_channel"] and (G==G.T).all() and not G.trace()
+    return ",".join(f"{a}>{b}" for a,b in sorted((min(N[i],N[j]),max(N[i],N[j])) for i in range(n) for j in range(i) if G[i,j]))+"|"+",".join(map(str,pm))
+def enc74(v):
+    d=[v>>3&1,v>>2&1,v>>1&1,v&1];return [d[0]^d[1]^d[3],d[0]^d[2]^d[3],d[0],d[1]^d[2]^d[3],d[1],d[2],d[3]]
+@solver("Sheared Codebook")
+def sheared(r):
+    o=obs(r);c=o["codebook-calibration.json"];q=o["capture.json"];T=[(enc74(v),b) for v,b in c["training"]]
+    P=[max((sum(a[i]^m==b[j] for a,b in T),i,m) for i in range(7) for m in (0,1)) for j in range(7)];print(P);assert len({p[1] for p in P})==7
+    w=q["word_count"];tg={t["tag"]:t["actual_plane"] for t in c["plane_tags"]};B=[None]*7
+    for k,t in enumerate(q["planes"]): B[tg[t]]=[int(v) for v in q["bits"][k*w:k*w+w]]
+    nb=[]
+    for i in range(w):
+        cw=[0]*7
+        for j,(_,s,m) in enumerate(P): cw[s]=B[j][i]^m
+        nb.append(ham74(cw))
+    by=bytes(nb[i]*16+nb[i+1] for i in range(0,w,2));assert zlib.crc32(by[:-4])==int.from_bytes(by[-4:],"big")
+    return by[:-4].decode()+"|"+",".join(str(p[1]) for p in P)+"|"+"".join(str(p[2]) for p in P)
+
+@solver("Ghost Instrument: Coupled Sensors")
+def ghosti(r):
+    o=obs(r);c=o["calibration.json"];A=o["instrument-a.json"];B=o["instrument-b.json"];L=c["feature_pairs"];n=len(L[0]["canonical"])
+    pm=[max(range(n),key=lambda i:sum(l["canonical"][i]==l["sensor_b"][j] for l in L)) for j in range(n)];assert len(set(pm))==n
+    q=c["quantum"];G=[]
+    for g in c["gain_options"]:
+        for b in range(c["bias_bounds"][0],c["bias_bounds"][1]+1):
+            if sum((g*t["level"]+b)//q*q!=t["reading"] for t in c["gain_calibration"])==c["gain_faults"]: G.append((g,b))
+    print("gain cand",G);XA=np.array([[1]+t["features"] for t in A["rows"]],float);ya=np.array([t["reading"] for t in A["rows"]],float);rng=np.random.default_rng(1);M={}
+    for _ in range(400):
+        idx=np.argsort(rng.random((2000,len(ya))),axis=1)[:,:n+1];S=XA[idx];ok=np.abs(np.linalg.det(S))>.5;w=np.linalg.solve(S[ok],ya[idx][ok][...,None])[...,0]
+        w=np.unique(np.round(w[(np.abs(w-np.round(w)).max(1)<1e-5)&(np.abs(w).max(1)<27.5)]),axis=0)
+        for v in w:
+            k=tuple(int(z) for z in v)
+            if k not in M: M[k]=int((np.abs(XA@v-ya)>1e-6).sum())
+        if any(v==A["bad_count"] for v in M.values()): break
+    print(sorted((v,k) for k,v in M.items())[:4]);sol=set()
+    for k,v in M.items():
+        if v!=A["bad_count"]: continue
+        ra=[t["id"] for t in A["rows"] if k[0]+sum(a*b for a,b in zip(k[1:],t["features"]))!=t["reading"]]
+        for g,b in G:
+            rb=[]
+            for t in B["rows"]:
+                x=[0]*n
+                for j,i in enumerate(pm): x[i]=t["features"][j]
+                if (g*(k[0]+sum(a*z for a,z in zip(k[1:],x)))+b)//q*q!=t["reading"]: rb.append(t["id"])
+            if len(rb)==B["bad_count"]: sol.add((k,g,b,tuple(sorted(ra+rb))))
+    print(len(sol));assert len(sol)==1;k,g,b,bad=sol.pop();j=lambda v:",".join(map(str,v));return f"{j(k)}|{j(pm)}|{g},{b}|{j(bad)}"
+@solver("Stripe Morgue")
+def morgue(r):
+    o=obs(r);c=o["rack-card.json"];p=c["field"];d=c["degree"]+1;G=defaultdict(list);T={};bad=[]
+    for k,b in o.items():
+        if k.startswith("shards/"): t=c["classification_tag_bytes"];G[b[:t]].append((k[7:-4],b[t],struct.unpack(f">{c['value_columns']}H",b[t+1:])))
+    print({k:len(v) for k,v in G.items()})
+    for tag,S in G.items():
+        f=[]
+        for rm in itertools.combinations(range(len(S)),c["corrupt_per_group"]):
+            K=[s for i,s in enumerate(S) if i not in rm];V=[[pow(s[1],e,p) for e in range(d)] for s in K];C=[];ok=True
+            for col in range(c["value_columns"]):
+                x=solve_mod(V,[s[2][col] for s in K],p)
+                if x is None: ok=False;break
+                C.append(x)
+            if ok: f.append((rm,C))
+        assert len(f)==1;rm,C=f[0];bad+=[S[i][0] for i in rm];m=bytes(C[col][e] for e in range(d) for col in range(c["value_columns"]))
+        n=m[1];assert zlib.crc32(m[:2+n])==int.from_bytes(m[2+n:6+n],"big");T[m[0]]=m[2:2+n].decode()
+    return "".join(T[k] for k in sorted(T))+"|"+",".join(sorted(bad))
+
+@solver("Anonymous Scans")
+def scans(r):
+    o=J(r);G=o["global"];GS={tuple(g) for g in G};out=[]
+    for s in sorted(o["scans"],key=lambda s:s["id"]):
+        S=[]
+        for pm in itertools.permutations(range(3)):
+            for sg in itertools.product((1,-1),repeat=3):
+                Q=[tuple(sg[j]*p[pm[j]] for j in range(3)) for p in s["points"]]
+                t,c=Counter((g[0]-q[0],g[1]-q[1],g[2]-q[2]) for g in G for q in Q).most_common(1)[0]
+                if c==o["matching_points"]: S.append((*pm,*sg,*t))
+        assert len(S)==1,(s["id"],S);out.append(f"{s['id']}:"+",".join(map(str,S[0])))
+    return ";".join(out)
+@solver("Postfix Scriptorium")
+def postfix(r):
+    o=J(r);F={"ADD":lambda a,b:(a+b)&255,"SUB":lambda a,b:(a-b)&255,"MUL":lambda a,b:a*b&255,"XOR":lambda a,b:a^b,"ROL":lambda a,b:rol8(a,b),"MIX":lambda a,b:(3*a+5*b)&255};S=[]
+    def ev(e,m):
+        s=[]
+        for t in e:
+            if isinstance(t,str): b=s.pop();a=s.pop();s.append(F[m[t]](a,b))
+            else: s.append(t)
+        return s[0]
+    for pm in itertools.permutations(F):
+        m=dict(zip(o["operators"],pm))
+        if sum(ev(c["expression"],m)!=c["result"] for c in o["calibration"])==o["faults"]:
+            b=bytes(ev(e,m) for e in o["program"])
+            if zlib.crc32(b)==o["crc32"]: S.append(b.decode()+"|"+",".join(f"{t}:{m[t]}" for t in sorted(m)))
+    print(len(S));assert len(S)==1;return S[0]
+
+@solver("Blackout Timetable")
+def blackout(r):
+    o=obs(r);g=o["gate-experiments.json"];q=o["network.json"];Gt={}
+    for z in g["gates"]:
+        S=[(p,a,s) for p in range(g["period_range"][0],g["period_range"][1]+1) for a in range(p) for s in range(1,p) if sum(int((t-a)%p<s)!=v for t,v in z["observations"])==z["faults"]]
+        assert len(S)==1,(z["gate"],S);Gt[z["gate"]]=S[0]
+    out=defaultdict(list)
+    for e in q["edges"]: out[e[1]].append(e)
+    N=q["nodes"];c1,c2=q["checkpoints"];cols={e[7] for e in q["edges"]};F=defaultdict(list);best=None
+    # state: node, colours used, last colour, checkpoints seen, voucher (0 none,1 held,2 used)
+    H=[(0,0,(N[0],),"",0,0,frozenset(),None,frozenset(),0)];cnt=0
+    while H:
+        c,t,seq,vid,en,rk,cs,last,ck,v=heapq.heappop(H);u=seq[-1]
+        if best and (c,t,seq,vid)>=best: 
+            if c>best[0]: break
+            continue
+        key=(u,cs,last,ck,v);dom=False
+        for (c0,t0,s0,v0,e0,r0) in F[key]:
+            if t0<=t and e0<=en and r0<=rk and (c0<c or (c0==c and (s0,v0)<=(seq,vid) and seq[:len(s0)]!=s0) or (c0==c and s0==seq and v0<=vid)): dom=True;break
+        if dom: continue
+        F[key].append((c,t,seq,vid,en,rk));cnt+=1
+        if u==N[-1]:
+            if len(ck)==2 and cs==cols and v==2 and (best is None or (c,t,seq,vid)<best): best=(c,t,seq,vid)
+            continue
+        for i,_,w,toll,d,e,k,col,gate in out[u]:
+            if en+e>q["energy"] or rk+k>q["risk"]: continue
+            p,a,s=Gt[gate];dep=t
+            while (dep-a)%p>=s: dep+=1
+            if dep+d>q["deadline"]: continue
+            fee=q["change_fee"] if last is not None and last!=col else 0;ck2=ck|({w}&{c1,c2})
+            opts=[(toll,v,vid)]
+            if v==1 and col==q["permit_color"]: opts.append((max(0,toll-q["permit_discount"]),2,i))
+            for tl,v2,vi in opts:
+                v3=1 if v2==0 and ck2 else v2
+                heapq.heappush(H,(c+tl+fee,dep+d,seq+(w,),vi,en+e,rk+k,cs|{col},col,frozenset(ck2),v3))
+    print(cnt,best);c,t,seq,vid=best
+    return ";".join(f"{k}:{p},{a},{s}" for k,(p,a,s) in sorted(Gt.items()))+f"|{'>'.join(seq)}|{vid}|{c}|{t}"
+
+@solver("Copper Ledger: Split Settlement")
+def copper(r):
+    o=obs(r);b=o["balances.json"];c=o["clearing.json"];m=o["merchant.json"];off=defaultdict(Counter)
+    for q in c["clock_calibration"]: off[q["terminal"]][q["raw"]-q["trusted"]]+=1
+    print({k:v.most_common(3) for k,v in list(off.items())[:4]});off={k:v.most_common(1)[0][0] for k,v in off.items()}
+    dd=lambda L:list({q["id"]:q for q in L}.values());P=dd(m["events"]);C=dd(c["credits"]);R=dd(m["refunds"]);print(len(P),len(C),len(R))
+    conv=lambda rt,a:(2*c["rates"][rt][0]*a+c["rates"][rt][1])//(2*c["rates"][rt][1])
+    GP=defaultdict(list);GC=defaultdict(list)
+    for q in P: GP[q["terminal"],q["auth"],q["rate"],conv(q["rate"],q["minor"])].append((q["time"],q["id"]))
+    for q in C: GC[q["terminal"],q["auth"],q["rate"],q["settled_minor"]].append((q["raw_time"]-off[q["terminal"]],q["id"]))
+    PI={q["id"]:q for q in P};CI={q["id"]:q for q in C};D={};assert set(GP)==set(GC)
+    for k in GP:
+        a=sorted(GP[k]);z=sorted(GC[k]);assert len(a)==len(z)
+        for (t,i),(u,j) in zip(a,z): assert u-t in(0,1),(k,a,z);D[i]=CI[j]["destination"]
+    B=dict(b["opening"])
+    for q in P: B[q["source"]]-=q["minor"];B[D[q["id"]]]+=conv(q["rate"],q["minor"])
+    for f in R: q=PI[f["payment"]];B[q["source"]]+=f["minor"];B[D[q["id"]]]-=conv(q["rate"],f["minor"])
+    x=[(k,b["reported_close"][k]-B[k]) for k in sorted(B) if b["reported_close"][k]!=B[k]];print(len(x));assert len(x)==11
+    return ",".join(f"{k}:{v}" for k,v in x)
+
+def batch_mod_ransac(A,b,p,need,batch=400,rounds=400,seed=1):
+    """vectorised RANSAC for A x = b mod p (small prime); returns (matches, x)"""
+    A=np.asarray(A,dtype=np.int64)%p;b=np.asarray(b,dtype=np.int64)%p;m,n=A.shape;rng=np.random.default_rng(seed);inv=np.array([0]+[pow(i,-1,p) for i in range(1,p)],dtype=np.int64);best=(0,None);ar=np.arange(batch)
+    for _ in range(rounds):
+        idx=np.argsort(rng.random((batch,m)),axis=1)[:,:n];M=np.concatenate([A[idx],b[idx][...,None]],axis=2);ok=np.ones(batch,bool)
+        for c in range(n):
+            k=(M[:,c:,c]!=0).argmax(1)+c;t=M[ar,k].copy();M[ar,k]=M[:,c];ok&=t[:,c]!=0;t=t*inv[t[:,c]][:,None]%p;M[:,c]=t
+            f=M[:,:,c].copy();f[:,c]=0;M=(M-f[:,:,None]*t[:,None,:])%p
+        x=M[ok][:,:,n]
+        if not len(x): continue
+        g=((x@A.T-b)%p==0).sum(1);j=int(g.argmax())
+        if g[j]>best[0]: best=(int(g[j]),[int(v) for v in x[j]])
+        if best[0]>=need: break
+    return best
+@solver("Sparse Quadratic Instrument")
+def sparseq(r):
+    o=J(r);p=o["p"];P=o["probes"];n=len(P[0][0]);pr=list(itertools.combinations(range(n),2))
+    g,x=batch_mod_ransac([[1]+q+[q[i]*q[j] for i,j in pr] for q,_ in P],[y for _,y in P],p,len(P)-18);print(g,sum(v!=0 for v in x[1+n:]))
+    a=",".join(map(str,x));print(chk(r,a));return a
+@solver("Physical Instruction Bus")
+def physbus(r):
+    o=J(r);T=perm_xor(o["assembly"]);print(T)
+    def un(b):
+        v=[0]*len(b)
+        for j,(_,i,m) in enumerate(T): v[i]=b[j]^m
+        return v
+    tr=[(b,[un(i) for i in ins],e) for b,ins,e in o["traces"]];pr=[un(i) for i in o["program"]];ops=sorted({i[0] for i in pr});print(ops)
+    def fwd(R,ins,nm):
+        for op,a,b,c in ins:
+            q=nm[op]
+            if q=="X": R[a]^=R[b]^R[c]
+            elif q=="A": R[a]=(R[a]+R[b]-R[c])&255
+            elif q=="R": R[a]=rol8(R[a],R[b]&7)
+            else: R[a],R[b]=R[b],R[a]
+        return R
+    s=max((sum(fwd(b[:],i,dict(zip(ops,pm)))==e for b,i,e in tr),pm) for pm in itertools.permutations("XARS",len(ops)));print(s,len(tr));nm=dict(zip(ops,s[1]));R=o["terminal"][:]
+    for op,a,b,c in reversed(pr):
+        q=nm[op];assert q=="S" or (a!=b and (q=="R" or a!=c))
+        if q=="X": R[a]^=R[b]^R[c]
+        elif q=="A": R[a]=(R[a]-R[b]+R[c])&255
+        elif q=="R": R[a]=rol8(R[a],-(R[b]&7))
+        else: R[a],R[b]=R[b],R[a]
+    a=bytes(R).hex();print(chk(r,a));return a
+
+@solver("Last Logbook: Anonymous Media")
+def logbook(r):
+    o=obs(r);h=o["headers.json"];off={m:Counter(q["raw"]-q["trusted"] for q in h["clock_calibration"] if q["medium"]==m).most_common(1)[0][0] for m in("amber","obsidian")};F={}
+    for m in off:
+        F[m]=defaultdict(set)
+        for f in o[m+".json"]["fragments"]: F[m][f["raw_time"]-off[m]].add(f["fragment"])
+    near=lambda m,t:{f for d in range(-2,3) for f in F[m].get(t+d,())}
+    D={}
+    for q in h["headers"]:
+        for a in near("amber",q["time"]):
+            for b in near("obsidian",q["time"]):
+                if hashlib.sha256(f'{q["id"]}|{q["sequence"]}|{q["time"]}|{a+b}|{q["parent"]}'.encode()).hexdigest()==q["digest"]: D[q["digest"]]=(q,a+b)
+    print(len(D));d=h["terminal"];ch=[]
+    for s in range(h["records"]-1,-1,-1): q,p=D[d];assert q["sequence"]==s;ch.append((q["id"],p));d=q["parent"]
+    assert d==h["genesis"];ch.reverse();return ",".join(c[0] for c in ch)+"|"+hashlib.sha256("".join(c[1] for c in ch).encode()).hexdigest()
+
+@solver("Reservoir Relay")
+def reservoir(r):
+    o=J(r);n=o["nodes"];E=[]
+    for i,u,v,c,w in o["edges"]: E+=[[u,v,c,w,i],[v,u,0,-w,None]]
+    need=o["demand"];cost=0
+    while need:
+        D=[None]*n;D[0]=0;pe=[None]*n;ch=True
+        while ch:
+            ch=False
+            for k,(u,v,c,w,_) in enumerate(E):
+                if c and D[u] is not None and (D[v] is None or D[u]+w<D[v]): D[v]=D[u]+w;pe[v]=k;ch=True
+        assert D[n-1] is not None;f=need;v=n-1
+        while v: f=min(f,E[pe[v]][2]);v=E[pe[v]][0]
+        v=n-1
+        while v: k=pe[v];E[k][2]-=f;E[k^1][2]+=f;v=E[k][0]
+        need-=f;cost+=f*D[n-1]
+    return f"{cost}|"+",".join(f"{i}:{a}" for i,a in sorted((E[k][4],E[k+1][2]) for k in range(0,len(E),2) if E[k+1][2]))
+
+@solver("Trajectory Forge")
+def traj(r):
+    o=J(r);F=sorted((f["tick"],{tuple(p) for p in f["points"]}) for f in o["frames"]);x0,y0=o["anchored_position"];vl,vh=o["velocity_bounds"];al,ah=o["acceleration_bounds"]
+    K=[(v,a) for v in range(vl,vh+1) for a in range(al,ah+1)];pos=lambda s,k,t:s+k[0]*t+k[1]*t*(t-1)//2;S=[]
+    for kx in K:
+        for ky in K:
+            if all((pos(x0,kx,t),pos(y0,ky,t)) in P for t,P in F): S.append((kx,ky))
+    print(len(S));assert len(S)==1;kx,ky=S[0]
+    return f"{x0},{y0},{kx[0]},{ky[0]},{kx[1]},{ky[1]}|"+";".join(f"{pos(x0,kx,t)},{pos(y0,ky,t)}" for t,_ in F)
+
+@solver("Mutual Preference")
+def mutual(r):
+    o=J(r);L=[{b:i for i,b in enumerate(p)} for p in o["left_preferences"]];R=[{b:i for i,b in enumerate(p)} for p in o["right_preferences"]];C=o["costs"];n=len(L);S=[]
+    block=lambda a,x,b,y:L[a][y]<L[a][x] and R[y][a]<R[y][b]   # a would leave x for y, who would leave b
+    def rec(p):
+        a=len(p)
+        if a==n: S.append((sum(C[i][x] for i,x in enumerate(p)),tuple(p)));return
+        for x in range(n):
+            if x not in p and not any(block(a,x,b,y) or block(b,y,a,x) for b,y in enumerate(p)): rec(p+[x])
+    rec([]);print(len(S));c,p=min(S);return f"{c}|"+",".join(map(str,p))
+
+@solver("Single-Pass Itinerary")
+def itinerary(r):
+    from functools import lru_cache
+    o=J(r);C=o["costs"];n=len(C);pre=[0]*n
+    for a,b in o["precedence"]: pre[b]|=1<<a
+    full=(1<<n)-1
+    @lru_cache(None)
+    def f(u,m):   # cheapest completion from u with visited set m
+        if m==full: return (0,-1) if u==n-1 else (10**9,-1)
+        if u==n-1: return (10**9,-1)
+        b=(10**9,-1)
+        for v in range(n):
+            if m>>v&1 or C[u][v] is None or pre[v]&~m: continue
+            c=C[u][v]+f(v,m|1<<v)[0]
+            if c<b[0]: b=(c,v)
+        return b
+    u,m=0,1;c=f(0,1)[0];p=[0]
+    while m!=full: u=f(u,m)[1];m|=1<<u;p.append(u)
+    return f"{c}|"+",".join(map(str,p))
+
+@solver("Fracture Plane")
+def fracture(r):
+    o=J(r);n=o["vertices"];W=o["diagonal_cost"];D={(i,i+1):(0,()) for i in range(n-1)}
+    for L in range(2,n):
+        for i in range(n-L):
+            j=i+L;own=() if (i,j)==(0,n-1) else ((i,j),);w=W[i][j] if own else 0;m=min(D[i,k][0]+D[k,j][0] for k in range(i+1,j))
+            D[i,j]=(m+w,min(tuple(sorted(D[i,k][1]+D[k,j][1]+own)) for k in range(i+1,j) if D[i,k][0]+D[k,j][0]==m))
+    c,d=D[0,n-1];assert len(d)==n-3;return f"{c}|"+",".join(f"{a}-{b}" for a,b in d)
+
+@solver("Predicate Machine")
+def predicate(r):
+    o=J(r);ops=sorted({i[0] for i in o["program"]});best=[]
+    def fwd(R,ins,md):
+        for q,a,b,c in ins:
+            m=md[q]
+            if R[b]%m<R[c]%m: R[a]=(R[a]+R[b])&255
+            else: R[a]^=R[c]
+        return R
+    for pm in itertools.permutations((3,5,7,11),len(ops)):
+        md=dict(zip(ops,pm));best.append((sum(fwd(b[:],i,md)==e for b,i,e in o["probes"]),pm))
+    best.sort(reverse=True);print(best[:2],len(o["probes"]));assert best[0][0]==len(o["probes"])
+    md=dict(zip(ops,best[0][1]));R=o["terminal"][:]
+    for q,a,b,c in reversed(o["program"]):
+        assert len({a,b,c})==3;m=md[q]
+        if R[b]%m<R[c]%m: R[a]=(R[a]-R[b])&255
+        else: R[a]^=R[c]
+    a=bytes(R).hex();print(chk(r,a));return a
+
+@solver("Halfword Machine")
+def halfword(r):
+    o=J(r);M=65535;names=["XOR","ADD","ROT","SWAP","MIX","MUL","ANDXOR"];ops=sorted({i[0] for i in o["program"]}|{i[0] for p in o["probes"] for i in p[1]})
+    rot=lambda x,b:((x<<(b&15))|(x>>(-b&15)))&M if b&15 else x
+    def fwd(R,ins,nm):
+        for op,a,b in ins:
+            q=nm[op]
+            if q=="XOR": R[a]^=b
+            elif q=="ADD": R[a]=(R[a]+b)&M
+            elif q=="ROT": R[a]=rot(R[a],b)
+            elif q=="SWAP":
+                if b>=len(R): return None
+                R[a],R[b]=R[b],R[a]
+            elif q=="MIX":
+                if b>=len(R): return None
+                R[a]=(R[a]+R[b])&M
+            elif q=="MUL": R[a]=R[a]*(2*b+1)&M
+            else:
+                if b>=len(R): return None
+                R[a]^=R[b]&0xfff0
+        return R
+    best=(-1,None)
+    for pm in itertools.permutations(names,len(ops)):
+        nm=dict(zip(ops,pm));s=sum(fwd(b[:],i,nm)==e for b,i,e in o["probes"]);best=max(best,(s,pm))
+    print(best,len(o["probes"]));nm=dict(zip(ops,best[1]));R=o["terminal"][:]
+    for op,a,b in reversed(o["program"]):
+        q=nm[op]
+        if q in("MIX","ANDXOR"): assert a!=b
+        if q=="XOR": R[a]^=b
+        elif q=="ADD": R[a]=(R[a]-b)&M
+        elif q=="ROT": R[a]=rot(R[a],-b)
+        elif q=="SWAP": R[a],R[b]=R[b],R[a]
+        elif q=="MIX": R[a]=(R[a]-R[b])&M
+        elif q=="MUL": R[a]=R[a]*pow(2*b+1,-1,65536)&M
+        else: R[a]^=R[b]&0xfff0
+    a=",".join(map(str,R));print(chk(r,a));return a
+
+@solver("Factory Interlock")
+def jobshop(r):
+    o=J(r);jobs=o["jobs"];n=len(jobs);K=[len(j) for j in jobs]
+    rem=lambda j,k:sum(d for _,d in jobs[j][k:])
+    def step(pr,jr,mr,j):
+        m,d=jobs[j][pr[j]];e=max(jr[j],mr[m])+d
+        return pr[:j]+(pr[j]+1,)+pr[j+1:],jr[:j]+(e if pr[j]+1<K[j] else 0,)+jr[j+1:],mr[:m]+(e,)+mr[m+1:]
+    def solve(D):
+        bad=set()
+        def go(pr,jr,mr,seq):
+            if all(p==k for p,k in zip(pr,K)): return seq
+            if (pr,jr,mr) in bad: return None
+            ok=all(pr[j]==K[j] or jr[j]+rem(j,pr[j])<=D for j in range(n)) and all(mr[m]+sum(d for j in range(n) for q,d in jobs[j][pr[j]:] if q==m)<=D for m in range(len(mr)))
+            if ok:
+                for j in range(n):
+                    if pr[j]<K[j]:
+                        s=go(*step(pr,jr,mr,j),seq+[j])
+                        if s: return s
+            bad.add((pr,jr,mr));return None
+        return go((0,)*n,(0,)*n,(0,)*o["machines"],[])
+    D=0
+    while True:
+        s=solve(D)
+        if s: return f"{D}|"+",".join(map(str,s))
+        D+=1
+@solver("Noncommuting Operations")
+def noncomm(r):
+    o=J(r);p=o["p"];n=len(o["terminal"]);L={};tot=0
+    for l in sorted({q[0] for q in o["probes"]}):
+        P=[(b,e) for k,b,e in o["probes"] if k==l];best=(0,)
+        for i in range(n):
+            for j in range(n):
+                if i==j: continue
+                for (b,e),(c,f) in itertools.combinations(P,2):
+                    if (b[j]-c[j])%p==0: continue
+                    a=((e[i]-b[i])-(f[i]-c[i]))*pow(b[j]-c[j],-1,p)%p;k=(e[i]-b[i]-a*b[j])%p
+                    if a==0: continue
+                    s=sum(all(v[t]==(u[t]+(a*u[j]+k if t==i else 0))%p for t in range(n)) for u,v in P);best=max(best,(s,i,j,a,k))
+        L[l]=best[1:];tot+=len(P)-best[0]
+    print("false",tot);R=o["terminal"][:]
+    for l in reversed(o["program"]): i,j,a,k=L[l];R[i]=(R[i]-a*R[j]-k)%p
+    a=",".join(map(str,R));print(chk(r,a));return a
+
+@solver("Red Dispatch: Shared Rig")
+def redrig(r):
+    from functools import lru_cache
+    o=J(r);js=o["jobs"];cr=o["crews"];n=len(js);m=len(cr);O=[]
+    span=lambda j,s:sum(1<<t for t in range(s,s+js[j]["duration"])) if js[j]["equipment"] else 0
+    for c in range(m):
+        L=[]
+        for a,b in itertools.permutations(range(n),2):
+            if o["fees"][c][a] is None or o["fees"][c][b] is None: continue
+            s=max(js[a]["earliest"],cr[c]["ready"]+o["initial_travel"][c][a]);e=s+js[a]["duration"]
+            s2=max(js[b]["earliest"],e+o["transfer_time"][a][b]);e2=s2+js[b]["duration"]
+            if e>js[a]["latest_finish"] or e2>js[b]["latest_finish"]: continue
+            u,v=span(a,s),span(b,s2)
+            if u&v: continue
+            L.append((o["fees"][c][a]+o["fees"][c][b]+o["transfer_fee"][a][b]+o["travel_charge"]*o["initial_travel"][c][a],(a,b),1<<a|1<<b,u|v))
+        O.append(sorted(L))
+    @lru_cache(None)
+    def lb(c,mask): return 0 if c==m else min((w+lb(c+1,mask|k) for w,_,k,_ in O[c] if not mask&k),default=10**9)
+    best=[(10**9,())];cnt=[0]
+    def go(c,mask,rig,cost,seq):
+        cnt[0]+=1
+        if c==m: best[0]=min(best[0],(cost,seq));return
+        for w,p,k,u in O[c]:
+            if not mask&k and not rig&u and cost+w+lb(c+1,mask|k)<=best[0][0]: go(c+1,mask|k,rig|u,cost+w,seq+(p,))
+    go(0,0,0,0,());print([len(x) for x in O],cnt,best,"relaxed",lb(0,0));c,s=best[0]
+    return "|".join(f'{cr[i]["id"]}:{js[a]["id"]}>{js[b]["id"]}' for i,(a,b) in enumerate(s))+f"|{c}"
+
+@solver("Locked Circuit: Clockwork Labyrinth")
+def labyrinth(r):
+    o=J(r);G=o["rows"];print("\n".join(G));P={G[y][x]:(y,x) for y in range(len(G)) for x in range(len(G[y]))}
+    H=[(0,"",*P["S"],0,0,0)];seen=set();mv=(("D",1,0),("L",0,-1),("R",0,1),("U",-1,0),("W",0,0))
+    while H:
+        t,s,y,x,K,D,S=heapq.heappop(H)      # K keys ever picked up, D doors opened, S switch bits
+        if G[y][x]=="X": return f"{t}|{s}"
+        k=(y,x,K,D,S,t%5)
+        if k in seen: continue
+        seen.add(k)
+        for c,dy,dx in mv:
+            Y,X=y+dy,x+dx
+            if c=="W":
+                if t+1<=o["time_limit"]: heapq.heappush(H,(t+1,s+c,y,x,K,D,S))
+                continue
+            if not(0<=Y<len(G) and 0<=X<len(G[Y])): continue
+            g=G[Y][X];T=t+(3 if g=="~" else 1);K2,D2,S2=K,D,S
+            if g=="#" or T>o["time_limit"]: continue
+            if g in "abc": K2|=1<<"abc".index(g)
+            if g in "ABC":
+                b=1<<"ABC".index(g)
+                if not D&b:
+                    if not K&b: continue
+                    D2|=b
+            if g in "1234": S2^=1<<int(g)-1
+            if g=="!" and S!=15 or g=="%" and S&5!=5 or g=="?" and T%5 not in(0,1) or g=="X" and (K,D,S)!=(7,7,15): continue
+            heapq.heappush(H,(T,s+c,Y,X,K2,D2,S2))
+
+
+# ============================ outer layer: virtual machine + archive ============================
+OPS=["XOR","ADD","ROL","SWAP","MIX","MUL","XORMIX"]
+def vm_run(R,ins,nm,back=False):
+    """run (or undo) decoded instructions on the cell list R"""
+    N=len(R);g=-1 if back else 1
+    for op,a,b in (reversed(ins) if back else ins):
+        q=nm[op];c=b%N
+        if q=="XOR": R[a]^=b
+        elif q=="ADD": R[a]=(R[a]+g*b)&255
+        elif q=="ROL": R[a]=rol8(R[a],g*b)
+        elif q=="SWAP": R[a],R[c]=R[c],R[a]
+        elif q=="MUL": R[a]=R[a]*(pow(2*b+1,-1,256) if back else 2*b+1)&255
+        else:
+            assert not back or a!=c,"instruction cannot be undone"
+            if q=="MIX": R[a]=(R[a]+g*R[c])&255
+            else: R[a]^=R[c]
+    return R
+def controller(ch):
+    """recover packing, wiring and opcodes, then undo the program; returns the dispatch text"""
+    A=ch[b"ASMB"];pack=perm_xor([(A[i:i+3],A[i+3:i+6]) for i in range(0,len(A),6)]);N=len(ch[b"TERM"])
+    print("instruction packing (votes, logical position, XOR):",pack)
+    def dec(b):
+        out=[]
+        for k in range(0,len(b),3):
+            v=[0]*3
+            for j,(_,i,m) in enumerate(pack): v[i]=b[k+j]^m
+            out.append(tuple(v))
+        return out
+    t=ch[b"TRCE"];p=0;tr=[]
+    while p<len(t): c=t[p];q=p+1+N+3*c;tr.append((t[p+1:p+1+N],dec(t[p+1+N:q]),t[q:q+N]));p=q+N
+    wire=perm_xor([(b,e) for b,_,e in tr]);assert len({i for _,i,_ in wire})==N
+    print(f"export wiring: every cell agrees in at least {min(w[0] for w in wire)} of {len(tr)} runs")
+    def unwire(e):
+        R=[0]*N
+        for j,(_,i,m) in enumerate(wire): R[i]=e[j]^m
+        return R
+    runs=[(b,i,unwire(e)) for b,i,e in tr];prog=dec(ch[b"PROG"]);codes=sorted({i[0] for i in prog})
+    score=sorted(((sum(vm_run(list(b),i,dict(zip(codes,pm)))==e for b,i,e in runs),pm) for pm in itertools.permutations(OPS)),reverse=True)
+    assert score[0][0]==len(runs)>score[1][0];nm=dict(zip(codes,score[0][1]))
+    print("opcodes:",", ".join(f"{c}={o}" for c,o in nm.items()),f"({score[0][0]}/{len(runs)} runs reproduced, next best {score[1][0]})")
+    R=bytes(vm_run(unwire(ch[b"TERM"]),prog,nm,back=True));n=R[2];m=R[3:3+n]
+    if R[:2]!=b"CV" or zlib.crc32(m)!=int.from_bytes(R[3+n:7+n],"big"): raise SystemExit("initial memory failed its CRC32")
+    print(f"undid {len(prog)} instructions; CRC32 ok");return m.decode()
+def main():
+    av=[a for a in sys.argv[1:] if not a.startswith("--")];here=os.path.dirname(os.path.abspath(__file__));f=av[0] if av else os.path.join(here,"Hollow_Automaton.cvm")
+    if not os.path.exists(f): raise SystemExit("cannot find "+f)
+    t0=time.time();d=open(f,"rb").read();p=4;ch={}
+    if d[:4]!=b"CVM3": raise SystemExit("not a CVM3 file: "+f)
+    while p+8<=len(d): n=struct.unpack(">I",d[p+4:p+8])[0];ch[d[p:p+4]]=d[p+8:p+8+n];p+=8+n
+    prev=controller(ch);print("dispatch:",prev)
+    st=ch[b"ARCV"];ct=[];p=0
+    while p<len(st): n=struct.unpack(">I",st[p:p+4])[0];ct.append(st[p+4:p+4+n]);p+=4+n
+    dom=json.loads(ch[b"ARCI"])["domain"].encode()
+    for seq,c in enumerate(ct,1):
+        ks=hashlib.shake_256(dom+struct.pack(">I",seq)+prev.encode()).digest(len(c))
+        try: m=zlib.decompress(bytes(x^y for x,y in zip(c,ks)))
+        except zlib.error: raise SystemExit(f"record {seq} did not open: an answer in record {seq-1} is wrong")
+        if m[:4]!=b"CVM4": print(f"\nFLAG: {m.decode()}");return
+        p=4;ans=[];names=[];spec=""
+        while p<len(m):
+            k=m[p:p+4];n=struct.unpack(">I",m[p+4:p+8])[0];b=m[p+8:p+8+n].decode();p+=8+n
+            if k==b"SPEC": spec=b;continue
+            name=spec.split("\n")[0];names.append(name);rec={"record":name,"specification":spec,"observations":json.loads(b)}
+            with contextlib.redirect_stdout(sys.stdout if "--verbose" in sys.argv else io.StringIO()): ans.append(SOL[name](rec))
+            assert isinstance(ans[-1],str),name
+        print(f"[{seq:2}/{len(ct)}] {time.time()-t0:6.1f}s  "+" + ".join(names).encode("ascii","replace").decode(),flush=True)
+        if "--answers" in sys.argv:
+            for v in ans: print("        "+v)
+        prev="\n".join(ans)
+if __name__=="__main__": main()

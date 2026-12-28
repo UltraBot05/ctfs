@@ -1,0 +1,4 @@
+{
+ "record": "Sequence Alignment",
+ "specification": "Align two fictional telemetry symbol sequences. Operation M aligns the next symbol of each (cost substitution[a][b]), D consumes only the next first symbol (cost deletion[a]), and I consumes only the next second symbol (cost insertion[b]). Consume both entire sequences in order. Minimize cost, then lexicographically minimize the operation string.\n\nCanonical answer: optimum cost, `|`, the full operation string of D,I,M."
+}

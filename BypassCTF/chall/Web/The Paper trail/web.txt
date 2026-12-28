@@ -1,0 +1,8 @@
+Paper Trail
+250
+Author: devjr
+Vantage Markets is a small paper-trading demo -- sign up, buy and sell. Everything you can do in the UI, you can also do with a slightly different request.
+
+Somewhere past the login wall is a settings page that isn't meant for people like you.
+
+Paper Trail (→ 16.178.198.97:8446) https://16.178.198.97:8446/

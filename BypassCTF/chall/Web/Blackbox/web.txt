@@ -1,0 +1,5 @@
+250
+Author: devjr
+Northwind spun their internal telemetry gateway back up for the incident review. It is "read-only," they said. The console only exposes a status page and a metric search, and everything real goes through some encrypted gateway the frontend talks to. Get in, get the operator's access, and read what is on the box.
+
+http://20.207.193.56:8080

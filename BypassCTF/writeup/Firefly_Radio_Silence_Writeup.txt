@@ -1,0 +1,230 @@
+================================================================================
+ BYPASS CTF — FIREFLY: RADIO SILENCE  (Forensics / Multi-stage, 150 pts)
+ FLAG: BYPASS_CTF{7h3_57471c_l34rn3d_70_51n9}
+       ("the static learned to sing")
+================================================================================
+
+SUMMARY
+-------
+A single stereo WAV ("Firefly Radio Silence") hides a three-stage pipeline:
+
+  Stage 1  (outer)   token-keyed CTR stream  ->  inner decoded WAV
+  Stage 2  (audio)   custom DTMF over the SIDE channel  ->  a DISPATCH token
+  Stage 3  (chain)   a 17-layer SHAKE256-chained archive of 32 mini-puzzles
+                     ->  the terminal UTF-8 flag
+
+The gimmick: the loud channel is a DECOY. Everything real lives in the stereo
+SIDE signal S = ch0 - ch1. Once you extract that, the file self-describes the
+rest through embedded JSON config chunks (nrly / nIDX / nARC). The 17th layer
+is the flag; layers 1..16 each hold TWO self-validating puzzles whose answers
+(joined by LF, in printed order) are the SHAKE256 key material that decrypts the
+next layer. Every record carries its own CRC32 / SHA-256 oracle, so each stage
+is verifiable in isolation before it is chained forward.
+
+201 teams solved this — it is "wide, not deep": no single step is exotic, but
+you must correctly reverse 32 small, well-specified encoders in sequence.
+
+--------------------------------------------------------------------------------
+STAGE 1 — OUTER STREAM  (token -> inner WAV)
+--------------------------------------------------------------------------------
+The outer container is RIFF/WAV with extra non-standard chunks (bCFG/bDAT and
+friends). The payload is HMAC-SHA256 CTR keystream keyed by a token; XOR it out
+to recover an INNER WAV (4,997,326 bytes). The inner WAV again carries hidden
+chunks:
+  - "data"  : 8000 Hz, 16-bit, STEREO — the custom-DTMF audio (Stage 2 input)
+  - "nrly"  : JSON describing the DTMF line coding
+  - "nIDX"  : JSON describing the Stage-3 chain
+  - "nARC"  : the 3,310,784-byte Stage-3 ciphertext archive
+
+nrly (verbatim):
+ {"model":"NR2","pilot":"0123456789ABCDEF","nominal_samples":600,
+  "packet_samples":[480,600],"sync":"DABCA1","length_digits":3,"line":"DTMF",
+  "fec":"Hamming(7,4)/column/MSB",
+  "packet":"NR|idx:u8|total:u8|stream_crc:u32be|len:u8|data|crc:u32be",
+  "stream":"zlib"}
+
+nIDX (verbatim):
+ {"edition":"4","count":17,
+  "transport":"RIFF nARC payload: little-endian u16 samples; low nibble each;
+     high nibble first; reconstructed stream of u32le length | ciphertext in
+     order. Inflated NRC4 + repeated u32le length | UTF-8 JSON.",
+  "stream":"XOR SHAKE256(domain ASCII || sequence u32be || previous UTF-8);
+     inflate zlib",
+  "domain":"QB","sequence":"1-based","initial":"recovered dispatch",
+  "previous":"canonical record answers in printed order, joined by LF,
+     no trailing LF","terminal":"UTF-8 flag"}
+
+--------------------------------------------------------------------------------
+STAGE 2 — AUDIO  (custom DTMF -> DISPATCH token)   *** THE KEY INSIGHT ***
+--------------------------------------------------------------------------------
+The "data" chunk is stereo. The LOUD channel (ch0) is a DECOY whose tones share
+common polarity between channels; the REAL signal has OPPOSITE polarity between
+channels, so it survives only in the SIDE channel:
+
+        S = ch0 - ch1      (decoy cancels, signal doubles)
+
+The line coding is standard-ITU DTMF tones, but:
+  * the tone-pair -> symbol map is PERMUTED (taught by the pilot preamble),
+  * durations are speed-stretched/jittered (ML-DP segmentation, lengths ~492/615),
+  * each packet skips 9 symbols (sync "DABCA1" = 6 + 3 length digits).
+
+Decode: Goertzel at low[678,750,834,918] / high[1178,1302,1442,1594] on S,
+segment by DP, de-permute the pair map, Hamming(7,4) COLUMN-deinterleaved MSB
+FEC, validate "NR" magic + CRC32 per packet, zlib-inflate the stream.
+
+Result (saved to firefly_wip/dispatch.txt):
+  DISPATCH-6BF8878E29E77858F898C3F0A5BF922B5544684FA871AB5C
+
+This DISPATCH is the SHAKE256 "previous" input for layer 1 of the chain.
+
+--------------------------------------------------------------------------------
+STAGE 3 — THE 17-LAYER CHAIN
+--------------------------------------------------------------------------------
+nARC transport: little-endian u16 samples, take the LOW NIBBLE of each, HIGH
+nibble first, to reconstruct a byte stream of [u32le length | ciphertext] records
+(17 of them). Each record i is decrypted with:
+
+  keystream = SHAKE256( b"QB" || u32be(i) || previous_utf8 ).digest(len(ct))
+  plaintext = zlib.decompress( ct XOR keystream )
+
+  previous_utf8:
+    layer 1  -> the DISPATCH token
+    layer k  -> layer (k-1)'s canonical record answers, joined by '\n', no
+                trailing newline, in PRINTED ORDER.
+
+Each decrypted layer is itself "NRC4"-framed: a magic "NRC4" then one-or-more
+[u32le length | UTF-8 JSON] records. Layers 1..16 hold TWO JSON puzzle records
+each (32 total); layer 17 is the 46-byte terminal = the flag (printed raw, NOT
+parsed).
+
+Driver: scratchpad/drv.py  (reads answers_layers.json, chains forward).
+All 32 solvers: scratchpad/solve_p1.py .. solve_p32.py (copies in firefly_wip/).
+
+--------------------------------------------------------------------------------
+THE 32 INNER PUZZLES  (layer : name : technique : answer)
+--------------------------------------------------------------------------------
+Each answer is validated by the record's own CRC32/SHA-256 AND by successfully
+decrypting the next layer.
+
+L01 Unglossed Register   base32/perm + glossary split
+   XFSJ2HSRG5NZGETGBD8DAWZR849NY94LNGKN4BU55HK9EVRQREEDRJT9M87KJ7V856YA5Y9P6CUP
+   GKM65HTEAEBUBG6HMDBPJ9MBA8KUFLRNBLU3B5PJLXS9C9AXDZR6H5H6S62PJK7U|syp,mafq,...
+L01 Serpentine Film      boustrophedon (snake) read-order
+   JDAKO42MIRMQDI2WCPLE4AOYYAJJHYUR
+L02 Binary Lattice       GF(2) lattice solve, 47 hex5 values
+   b4cf2,5e414,d482b,... (47 values)
+L02 Reordered Alphabet   base32 with permuted alphabet
+   H6CHFSIRY44ECJD5JIINKNL4CHY5ZNGOQJAJMGSEKATXFRYR
+L03 Lane Permutation     column/lane de-permutation
+   LPPSHS3GISUS3HZ473N3V3IIISOXG57CXVZKWQ7DSWX47FKT
+L03 Latent Channel       min-cost path (Viterbi DP), cost 871 + path
+   871|CGAFFHGAECHGAF...
+L04 Projection Calc      projection/base-4 calc + index set
+   110301203330101121210200301313002230|H09,H13,H21,H24,H50,H56,H58
+L04 Archive of Echoes    block-chain reconstruction (940 ASCII bytes)
+   CDJCDT4AHHMQEW3TTLY6D3ETXWNWA7MRC23YCVWV29VCTPUMZG2U8YA95ZWLQ6EF3XW...
+L05 Phantom Choir        detuned differential DTMF; sync "R8XE7K"; factor=1.017,
+                         first-long, start 378; 7-digit base32 CRC oracle
+   AXMG4V3ZUFTU7NG4ULX4QWFTBJP8KEAFA9WVNN5EDNUK2REK
+L05 Resonance Kernel     9-tap FIR deconvolution; kernel [1,2,1,1,3,3,-2,1,3]+bias41;
+                         RANSAC 32/41 (9 faults); circular rotation 84; CRC32
+   KCSLEK58UK9AWU7EN6WHDL7N2RTAJ3RDS7QFVJMWAYKAPVG487YYVRBX4ZX9CHMYV2678WC...|1,2,1,1,3,3,-2,1,3,41
+L06 Feedback Alphabet    c[i]=(m[i]+k[i mod P]+a*c[i-1]) mod 251; brute a/period,
+                         consensus key+IV (a=126,period6,IV31); 1 bad cell
+   UA4V9NRLLVXSQGBQUZLK4NBCAM4V23V7
+L06 Broken Telegraph     canonical Huffman, 4 unknown lengths {4,5,6,7}; 4-lane
+                         mod-4 interleave; 2 burst repairs; CRC32
+   5DD77W5DHK...|52:3,261:4|G:6,N:5,P:4,X:7
+L07 Quiet Carrier        2 overlapping 31-chip spread-spectrum frames (CDMA);
+                         pilot gives base=3, extra every 19th chip; despread by
+                         code, Hamming(7,4) col-interleaved; genuine frame = CRC
+   VPL7E6KYNNZZQQ8L2B4QDJFKM8KTMCDD
+L07 Sequence Alignment   Needleman-Wunsch edit-distance DP; lex-smallest op string
+   136|MMIMMMDMMMM...  (cost 136, 104 ops)
+L08 Unwritten Parities   13x13 binary image, 63 unknown; GF(2) XOR-parity solve; CRC
+   0111010000010011101110101010001011000011...  (169 bits)
+L08 Fractional Press     arithmetic decoding w/ exact Fractions (tag/2^740); CRC
+   4TCBKW9FARGU2H2YNCCAPUMJFY9EDKUFG8SXF5TKK23F7T44KM7TMGD4TUK3N9VVMG8R8AC...
+L09 Sheared Codebook     Hamming(7,4) under unknown 7-bit permutation+polarity;
+                         calibration consensus; plane-tag order
+   4YT7LYAD...|1,0,3,4,6,5,2|0000101
+L09 Triangular Function  24-bit lower-triangular Boolean map (const+linear+1 AND
+                         term per bit); fit params from probes, invert; SHA-256
+   JJTH9P38YXF6SBRJZFTPU57SH4U9BQVJ
+L10 Erased Stripes       RAID-5 XOR recovery (6 data + 1 parity lane, 1 lost); SHA
+   65ZZBYWBLIP5CAA7DYVLWGLS3NDUEJMVA3IYQD3ZXJL4T4PF
+L10 Stripe Morgue        Reed-Solomon over GF(257), deg 7, 2 errors/group (8 grps);
+                         position recovered via x^2+17x+9 & x^3+3x; frames->chunks
+   8R7G57AKSYCJ...|3LJU7VSFZ,6UNQBEZ73,...(16 bad shard IDs)
+L11 Circular Multiplication  circular convolution over F257 (ring x^17-1); recover
+                         kernel from a probe, invert target; SHA-256
+   ETQPL58UAXFMVVCQL8BLK2LDQ6ZCWKA8
+L11 Spectrum Card        dual-tone, 32-symbol codebook; TRAINING recording (known
+                         order) calibrates factor=0.975 + tone pairs; sync "8SRHSA";
+                         short/long durations (delta 65); 7-digit base32 CRC
+   US5SCZAJN5YGB7CAVMHRTW9KCYWXDML6FQEFZGL6YT2M39MMUDJFJTY836DDF2N6|675/1950,...
+L12 Calibration Film     PPM red-channel 4-bit symbols near 16 prototypes; undo
+                         per-row cyclic left-shifts [175,177,361]; SHA-256
+   2VGK7RHXL4UC4PPSWXZ6OP3EAXZBFYWXN3AFK4YE6HXT5N77
+L12 Numbered Shares      degree-11 poly over GF(65537), 9 altered; x recovered from
+                         x^2+17x+9 & x^3+3x; RANSAC; SHA-256 on coeff string
+   19410,26370,30770,30530,40553,14075,24735,17141,13671,37879,45891,47113
+L13 Column Cipher        7-symbol blocks: substitution bijection + positional perm;
+                         brute 7! perms, build consistent bijection; SHA-256
+   2X4BU3MS66CYS47B5MCEVC43TGAGRPDF
+L13 Scarred Inscription  12 originals (len 23), 9 noisy copies each (1 sub + 1
+                         indel); edit-distance-2 ball intersection + CRC32 oracle
+   QKZUEDUB9ASAHYGQ8K7MZ5CEKDTMP6656E8Y8JLMMCDTC...  (276 chars)
+L14 Transposed Bitplanes exporter permutes 8 bits + XOR mask; 8 RLE bit-planes;
+                         calibration consensus; SHA-256
+   OHUZRGTMAO366ZCOI2AGV7YKCBMC4BGWJOPWTQC4TK5L5YJJ
+L14 Glass Orchard        BMP lattice stego (4 plate pairs, top-down BMP!); 3 fiducial
+                         colours locate axis-aligned square grid; genuine vs decoy
+                         triads by frame CRC; bit = LSB(exp^ref ch (x+2y+c)%3);
+                         3 ordered fragments matched to combined CRC32
+   XT2GE9LHLKDD25X5AQLSH5FLF8XQ82AD6V83WTQ3D34GMEYPUHQLRBUQLM9J
+L15 Rotated Bit Bus      32-bit permutation + XOR mask; 9 probes 1 bit error each;
+                         consensus recover, invert, little-endian ASCII; SHA-256
+   Y5CNSJ2NZTNRA7XK9Q4KSWGLTEP9JHWA
+L15 Chirp Alphabet       LFM chirps; freq = (14 + slope*t/L)/L normalized (N=L!);
+                         slope in [-16,16] = symbol bijection; pilot = alphabet
+                         order calibrates per-symbol (slope,len); matched filter
+                         w/ boundary refine + distinct-slope constraint; SHA-256
+   VZENDQL6RKP2TSUDBG7DWLU7RBS88K34B6JW9PJDP6YB6EGV
+L16 Parity Cathedral     TWO degree-7 polys over GF(65537), unordered residue pairs;
+                         sum poly s=f+g (deg7, robust fit) -> find 9 bad pairs;
+                         product poly p=f*g (deg14); d=sqrt(s^2-4p) via poly sqrt
+                         (Tonelli-Shanks); f,g=(s±d)/2; lex-order output
+   21942,2243,10547,44413,62251,55208,44664,30466|58000,11873,5460,41232,...|<9 x's>
+L16 Textile Codec        BWT (lost primary index) + MTF (unknown initial table,
+                         inferred from 4-witness majority) + RLE(count,index);
+                         header=[plaintext CRC32][size u16][prev-block CRC low];
+                         decode RLE->MTF->inverse-BWT brute primary index via CRC;
+                         16 blocks "NN|<66 chars>"; archive_sha256 MATCHED
+   <16 x 66-char message chunks concatenated = 1056 chars>
+
+--------------------------------------------------------------------------------
+TERMINAL — LAYER 17  (the flag)
+--------------------------------------------------------------------------------
+With layer-16's two canonical answers joined by '\n' as the SHAKE256 "previous",
+layer 17 decrypts to the raw 38-byte UTF-8 flag:
+
+   BYPASS_CTF{7h3_57471c_l34rn3d_70_51n9}
+
+================================================================================
+KEY LESSONS
+  1. SIDE-CHANNEL LITERALLY: the loud channel was a decoy. S = ch0 - ch1 unlocked
+     everything. Always check mid/side on stereo "forensics" audio.
+  2. The file self-documents: nrly / nIDX JSON told us the exact coding. Read the
+     spec, implement it precisely; every stage has its own CRC/SHA oracle.
+  3. Chirp/DTMF timing puzzles: the normalization constant (here N = symbol length,
+     not a fixed 80) makes or breaks the decode — fit the analytic phase to find it.
+  4. Error-correcting algebra recurs: GF(2)/GF(257)/GF(65537) linear solves,
+     RANSAC/Berlekamp-Welch, Reed-Solomon, polynomial sqrt. Build the toolkit once.
+
+TOOLING (scratchpad, mirrored in writeup/firefly_wip/):
+  drv.py                 chain driver
+  answers_layers.json    all 32 canonical answers (16 layers x 2)
+  dispatch.txt           Stage-2 DISPATCH token
+  solve_p1.py..p32.py    one self-contained solver per record (run with: python -I)
+================================================================================

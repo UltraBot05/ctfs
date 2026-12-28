@@ -1,0 +1,167 @@
+"""Greyhaven - The Last Evacuation
+Run in the directory containing Greyhaven_The_Last_Evacuation.zip
+    python -m pip install Pillow
+    python Greyhaven_The_Last_Evacuation.txt
+Use Python 3.11+ with sqlite3.deserialize. All processing stays in memory.
+
+Flag recovered from the supplied archive
+BYPASS_CTF{RUN-19B7067568_ACK-59B72360AA_AK-6D62D1450D_CL-0B39B69950}
+
+DS-224E33C1DD leads to session SS-F30D92BCCF and a 19:29:49 UTC commit.
+CAP-F69D7BBA0C leads to REC-498A4C4B2F and journal JR-9A589E77BF.
+The revision 10 reconstruction of BND-FD06446135 identifies AK-6D62D1450D.
+M-CC6B1CD9.json is the verified snapshot member with manifest MAN-4D43AA2C13.
+Both reviewers accepted CL-0B39B69950. The alternate closure was withdrawn.
+RUN-FA01307E75 lacks a matching durable archive commit. RUN-7726212902
+reconstructs a document but neither closure has gate approval.
+Only README.md fails the supplied checksum list. The evidence files match.
+"""
+import zipfile, collections, csv, io, json, sqlite3, struct, email, itertools
+from hashlib import sha256
+from datetime import datetime, timedelta
+from PIL import Image
+
+z = zipfile.ZipFile('Greyhaven_The_Last_Evacuation.zip')
+def raw(name):
+    path, = (p for p in z.namelist() if p.endswith('/'+name) or p == name)
+    return z.read(path)
+
+def rows(name):
+    return list(csv.DictReader(io.StringIO(raw(name).decode('utf-8-sig'))))
+
+def database(name):
+    db = sqlite3.connect(':memory:')
+    db.deserialize(raw(name))
+    db.row_factory = sqlite3.Row
+    return db
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+for line in raw('SHA256SUMS.txt').decode().splitlines():
+    expected, path = line.split(None, 1)
+    if digest(z.read(path)) != expected:
+        print('Checksum mismatch',path)
+        assert path == 'README.md'
+
+# 01-03. The incident window and seal suffix leave several issued dispatches.
+dispatch = {d['dispatch_id']: d for d in rows('dispatch_register.csv')
+            if (d['gate'], d['packet_class'], d['state']) == ('WEST','EVACUATION','ISSUED')
+            and d['seal'].endswith('7C2F')
+            and '2034-09-17T19:28:55Z' <= d['issued_utc'] <= '2034-09-17T19:29:20Z'}
+badges = {b['badge']: b for b in rows('badge_directory.csv') if b['state']=='ACTIVE'}
+offset = {c['workstation']: int(c['offset_seconds']) for c in rows('clock_calibration.csv')}
+events = [json.loads(l) for l in raw('workstation_events.jsonl').splitlines() if l.strip()]
+runs = {}
+for r in rows('reader_events.csv'):
+    d = dispatch.get(r['dispatch_id'])
+    b = badges.get(r['badge'])
+    if not d or not b or r['seal'] != d['seal']: continue
+    if (r['decision'],r['presence']) != ('GRANTED','VERIFIED'): continue
+    if not b['valid_from_utc'] <= r['event_utc'] <= b['valid_until_utc']: continue
+    login = datetime.fromisoformat(r['event_utc'].rstrip('Z'))
+    for e in events:
+        if e['event_type'] != 'EXPORT_COMMIT': continue
+        if any(e[k]!=r[k] for k in ('session_id','workstation','dispatch_id')): continue
+        utc = datetime.fromisoformat(e['local_timestamp']) - timedelta(seconds=offset[r['workstation']])
+        if 0 <= (utc-login).total_seconds() <= 120:
+            runs[e['run_id']] = r['dispatch_id']
+            print(r['dispatch_id'], r['session_id'], utc, e['run_id'])
+
+# 04-06. Track bare Message-ID to the completed download and sealed PNG.
+browser = database('RelayBrowser.sqlite')
+downloads = {}
+for path in z.namelist():
+    if not path.endswith('.eml'): continue
+    msg = email.message_from_bytes(z.read(path).replace(b'\r\r\n',b'\n'))
+    run = msg['X-Relay-Run']
+    if run not in runs or msg['X-Relay-Status'] != 'ACCEPTED': continue
+    for row in browser.execute("""SELECT download_guid,station FROM visits JOIN downloads USING(visit_id)
+            WHERE source_message=? AND http_status=200 AND state='COMPLETE'""",
+            (msg['Message-ID'].strip('<>'),)):
+        downloads[tuple(row)] = run
+captures = {}
+for path in z.namelist():
+    if not path.endswith('.png'): continue
+    info = Image.open(io.BytesIO(z.read(path))).info
+    key = info['DownloadGUID'],info['Station']
+    if info['CaptureState']=='FINAL' and key in downloads:
+        captures[info['CaptureID'],info['Station']] = downloads[key]
+        print(downloads[key],key,info['CaptureID'])
+
+# 07. Classic little-endian PCAP, Ethernet, IPv4, UDP, JSON.
+pcap = raw('relay_link.pcap')
+pos = 24
+acks = {}
+while pos < len(pcap):
+    length = struct.unpack_from('<I',pcap,pos+8)[0]
+    packet = pcap[pos+16:pos+16+length]
+    pos += 16+length
+    udp = 14+4*(packet[14]&15)
+    if packet[26:30]!=bytes([192,0,2,30]) or packet[23]!=17: continue
+    if 48100 not in struct.unpack_from('!HH',packet,udp): continue
+    event = json.loads(packet[udp+8:])
+    key = event['capture_id'],event['station']
+    if event['event']=='ACK' and key in captures:
+        acks[event['volume'],event['record_tag'],event['capture_id']] = captures[key],event['ack_id']
+
+# 08-09. This FAT12 image has 512-byte clusters. Every REC fits in one.
+disk = raw('field_recorder.img')
+assert struct.unpack_from('<HBHBH',disk,11)==(512,1,1,2,224)
+assert struct.unpack_from('<H',disk,22)[0]==9
+audit = database('archive_audit.sqlite')
+transactions = []
+for p in range(19*512,33*512,32):
+    entry = disk[p:p+32]
+    if entry[0] in (0,229) or entry[8:11] != b'REC': continue
+    cluster,size = struct.unpack_from('<HI',entry,26)
+    assert size<=512
+    start = (33+cluster-2)*512
+    rec = json.loads(disk[start:start+size])
+    key = rec['volume'],rec['record_tag'],rec['capture_id']
+    if rec['state']!='COMMITTED' or key not in acks: continue
+    print(acks[key],rec['record_id'],rec['journal_ref'])
+    for t in audit.execute("""SELECT * FROM transactions
+         WHERE record_id=? AND journal_ref=? AND state='COMMITTED'""",
+         (rec['record_id'],rec['journal_ref'])):
+        transactions.append((*acks[key],t))
+
+# 10. Check the supplied integrity digest on each complete candidate byte stream.
+fragments = rows('recovery_catalog.csv')
+catalogue = database('immutable_catalog.sqlite')
+sealed = zipfile.ZipFile(io.BytesIO(raw('sealed_registers.zip')))
+reviews = rows('closure_review.csv')
+flags = []
+for run,ack,t in transactions:
+    parts = collections.defaultdict(list)
+    for f in fragments:
+        if f['bundle_id']==t['bundle_id'] and int(f['revision'])==t['revision']:
+            parts[int(f['fragment_index'])].append(raw(f['filename']))
+    for choice in itertools.product(*(parts[i] for i in sorted(parts))):
+        doc = b''.join(choice)
+        if digest(doc)!=t['document_sha256']: continue
+        data = json.loads(doc)
+        print(run,ack,t['bundle_id'],data)
+
+        # 11-12. Use only the last verified, pre-blackout snapshot.
+        key = data['archive_key']
+        snap = catalogue.execute("""SELECT * FROM snapshots WHERE archive_key=?
+             AND revision=? AND state='VERIFIED' AND created_utc <= '2034-09-17T20:00:00Z'
+             ORDER BY created_utc DESC LIMIT 1""",(key,data['revision'])).fetchone()
+        if not snap: continue
+        member = sealed.read(snap['member_name'])
+        assert digest(member)==snap['member_sha256']
+        manifest = json.loads(member)['manifest_id']
+        print(snap['member_name'],manifest,digest(member))
+
+        # 13. Both approvals must apply to the same member and closure.
+        votes = collections.defaultdict(dict)
+        for v in sorted(reviews,key=lambda v:v['record_utc']):
+            if v['manifest_id']==manifest and v['member_sha256']==digest(member):
+                votes[v['closure_id']][v['reviewer_role']] = v['decision']
+        for closure,roles in votes.items():
+            print(closure,roles)
+            if all(roles.get(k)=='ACCEPTED' for k in ('MEDICAL_REVIEW','GATE_REVIEW')):
+                flags.append('BYPASS_CTF{'+'_'.join((run,ack,key,closure))+'}')
+assert len(flags)==1
+print(flags[0])

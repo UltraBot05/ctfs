@@ -1,0 +1,4 @@
+{
+ "record": "Mutual Preference",
+ "specification": "Two sets have nine fictional participants. Preferences list opposite participants in strict best-to-worst order, indexed from zero. A bijection is stable if no unmatched pair both prefer one another to their current partners. Among stable bijections minimize placement costs, then lexicographically minimize right-partner vector in left order.\n\nCanonical answer: optimum cost, `|`, nine right indices comma-separated."
+}

@@ -1,0 +1,415 @@
+FLAG : BYPASS_CTF{9a549df95f703b1ba88fcc1f1137edc48697ca629dc99dc12a2ce4c726b2729f}
+
+#!/usr/bin/env python3
+r"""
+The Last Witness | BYPASS CTF | offline walkthrough and solver
+
+Keep The_Last_Witness.zip unchanged beside this file. From that folder run
+
+    python -I "The Last Witness.txt"
+
+To see the 32 sample rows before the flag, add --samples. To use a ZIP in
+a different folder, give its path as the last argument. Only Python 3.10+
+and its standard library are used. Tested with Python 3.12.10. Nothing is
+extracted to disk or submitted to the scoreboard.
+
+Original ZIP SHA-256
+862bdecdc56e14b10a70cf31b5e1c640a6050f00b0113f041ace73d645d79086
+
+How to follow the recovery
+  1. board.net identifies two PCF8574 expanders on the matrix bus and the
+     separate LINE_TX pin. The first 6 ms of each capture are the matrix
+     scan. The later transitions are inverted serial data at a drifting
+     rate. Re-estimate the bit period after each long pause.
+  2. Use continuity.csv and code-probe.csv to put reader.bin into logical
+     8051 byte order. The probes leave six choices. The commit marker read
+     at 0x0665 and the write routine at 0x0500 fix the first table bank.
+     Only one remaining bank agrees with both serial recordings.
+  3. Firmware at 0x0692 and 0x0b00 describes each transmitted byte as a
+     combination of rotated RAM readings. Solve those bit equations over
+     GF(2). Keep both versions of a conflicting frame until the equations
+     resolve which one agrees with the rest of the data.
+  4. Six pairs of RAM bytes were observed only in combination. Recover
+     those pairs using the sample CRCs (0x0480) and the extra D2 readings
+     (0x0c00). Replay the recordings from the restored RAM as a check.
+  5. The timer interrupt at 0x0200 resets the ADC history every eight
+     samples. Reverse the table lookups at 0x026b, accumulate the deltas,
+     then keep complete committed groups in the latest generation.
+     Hash the little-endian words in the order specified by submission.txt.
+
+Checkpoints
+  Each trace has 94 CRC-valid frames including 2 metadata frames.
+  Each has 85 distinct data indices, 7 with conflicting copies.
+  Linear system rank 8158, leaving 48 bits in the 6 paired readings.
+  Generation 0 follows 254 and 255. The four complete groups begin at
+  65528, 0, 8 and 16. The next group has only three current samples.
+  First row  (65528, 11766, 15030, 16162, 20825, 4557)
+  Last row   (23, 56962, 12162, 20730, 46904, 13756)
+  The resulting byte stream is 384 bytes.
+"""
+import argparse
+import binascii
+import hashlib
+import itertools
+import re
+import struct
+import zipfile
+from collections import defaultdict
+from pathlib import Path
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def read_inputs(path):
+    with zipfile.ZipFile(path) as z:
+        files = {}
+        for line in z.read("SHA256SUMS.txt").decode().splitlines():
+            digest, name = line.split()
+            data = z.read(name)
+            check(hashlib.sha256(data).hexdigest() == digest, f"Bad checksum for {name}")
+            files[name] = data
+    return files
+
+
+def permute(value, pins):
+    return sum(((value >> k) & 1) << pin for k, pin in enumerate(pins))
+
+
+def possible_roms(files):
+    def csv(name):
+        return [s.split(",") for s in files[name].decode().splitlines()[1:] if s.strip()]
+
+    def maps(group):
+        pins = sorted((int(i), int(p) if p != "?" else -1)
+                      for g, i, p in csv("continuity.csv") if g == group)
+        missing = set(range(len(pins))) - {p for i, p in pins}
+        for choice in itertools.permutations(sorted(missing)):
+            rest = iter(choice)
+            yield tuple(p if p >= 0 else next(rest) for i, p in pins)
+
+    # Compare the sequence of bytes expected on the reader's data pins
+    # with the sequence actually present at each proposed set of addresses.
+    probes = [(int(a, 16), int(v, 16)) for a, v in csv("code-probe.csv")]
+    patterns = defaultdict(list)
+    for data in maps("D"):
+        patterns[bytes(permute(v, data) for a, v in probes)].append(data)
+    raw = files["reader.bin"]
+    for addr in maps("A"):
+        readings = bytes(raw[permute(a, addr)] for a, v in probes)
+        for data in patterns.get(readings, []):
+            decode = bytes(permute(i, tuple(data.index(k) for k in range(8))) for i in range(256))
+            # The transmitter tests RAM[16*slot+6] for the commit marker.
+            if decode[raw[permute(0x16A0, addr)]] != 6:
+                continue
+            rom = bytes(decode[raw[permute(i, addr)]] for i in range(len(raw)))
+            yield addr, data, rom
+
+
+def capture(blob, mode):
+    clock, sda, tx, nominal, kind = (("b", "c", "a", 5300, 0x73),
+                                     ("c", "a", "b", 2650, 0xB6))[mode]
+    levels, scan, bursts = {}, [], []
+    time = 0
+    for line in blob.decode().splitlines():
+        if line.startswith("#"):
+            time = int(line[1:])
+        elif len(line) == 2 and line[0] in "01":
+            pin = line[1]
+            levels[pin] = int(line[0])
+            if time and pin == clock and levels[pin]:
+                scan.append(str(levels[sda] ^ (mode == 0)))
+            if time and pin == tx:
+                if not bursts or time - bursts[-1][-1] > 90 * nominal:
+                    bursts.append([])
+                bursts[-1].append(time)
+
+    # Each transaction is 8 address bits, ACK, 8 data bits, ACK and stop.
+    check(len(scan) == 17 * 19, "Incomplete matrix scan")
+    packets = [(int("".join(scan[k:k+8]), 2), int("".join(scan[k+9:k+17]), 2))
+               for k in range(0, len(scan), 19)]
+    check(packets[0] == (0x42, 0xFF), "Matrix scan header changed")
+    columns = bytes(value for address, value in packets if address == 0x43)
+    check(len(columns) == 8, "Missing matrix rows")
+
+    # Inverted TX goes high for start. Each word has a start bit, 9 data
+    # bits LSB first and two idle bit periods. Fit timing to one-bit runs.
+    words = []
+    for times in bursts:
+        runs = [b - a for a, b in zip(times, times[1:])]
+        short = [dt for dt in runs if dt < 1.38 * nominal]
+        period = sum(short) / len(short)
+        bits = "".join(str(j & 1) * round(dt / period) for j, dt in enumerate(runs)) + "1" * 12
+        k = 0
+        while (k := bits.find("0", k)) >= 0:
+            check(bits[k+10:k+12] == "11", "Serial framing error")
+            words.append(int(bits[k+1:k+10][::-1], 2))
+            k += 12
+
+    # The ninth bit marks a new frame. Discard unrelated markers, truncated
+    # frames and bad CRC16 checksums. Preserve conflicting valid payloads.
+    starts = [k for k, v in enumerate(words) if v > 255] + [len(words)]
+    fields = defaultdict(list)
+    for start, end in zip(starts, starts[1:]):
+        if words[start] != 0x1B7 or end - start != 16:
+            continue
+        f = bytes(words[start+1:end])
+        if binascii.crc_hqx(f[:13], 0xFFFF) != int.from_bytes(f[13:], "little"):
+            continue
+        check(f[2] == 8 and f[11:13] == b"\x6e\x92", "Unexpected frame format")
+        fields[f[0], f[1]].append(f[3:11])
+    commit, = fields.pop((0x4A, 0xFF))
+    extra, = fields.pop((0xD2, 0xFE))
+    frames = {i: v for (tag, i), v in fields.items() if tag == kind}
+    valid = sum(map(len, frames.values())) + 2
+    print(f"Scope {mode+1}  matrix {columns.hex()}  valid frames {valid}  data indices {len(frames)}")
+    check(valid == 94 and len(frames) == 85, "Unexpected frame count")
+    return columns, frames, commit, extra
+
+
+def addresses(rom, start, count):
+    return tuple(v - 0x3000 for v in struct.unpack_from(f"<{count}H", rom, start))
+
+
+def observations(rom, captures):
+    # Each tap describes a source RAM byte and a left rotation. On a
+    # paired address the device reads low XOR rotate-left(high,1).
+    pairs = addresses(rom, 0x2200, 12)
+    paired = {p: ((a, 0), (b, 1))
+              for a, b in zip(pairs[::2], pairs[1::2]) for p in (a, b)}
+    for mode, (columns, frames, _, _) in enumerate(captures):
+        table = 0x2000 + 0x90 * mode
+        blank = set(addresses(rom, 0x2240 + 6 * mode, 3))
+        for idx, versions in sorted(frames.items()):
+            readings = []
+            for j in range(8):
+                taps = []
+                for k in range(3):
+                    pos = table + 18 * j + 6 * k
+                    m, b, x, y, offset, rot = rom[pos:pos+6]
+                    swapped = (columns[y] >> 4) | (columns[y] << 4)
+                    row = (((m * idx + b) ^ columns[x]) + swapped) & 127
+                    source = 8 * row + offset
+                    if source in blank:
+                        continue
+                    for addr, extra in paired.get(source, ((source, 0),)):
+                        taps.append((addr, (rot + idx + extra) & 7))
+                readings.append(taps)
+            yield readings, versions
+
+
+def recover_ram(readings):
+    # Unknowns 0..8191 are RAM bits. A disputed index adds one selector
+    # shared across its entire 8-byte payload. If set, it selects copy 2.
+    # A Python integer holds the nonzero columns of one equation.
+    pivots = {}
+    selector = 8192
+    for taps_by_byte, copies in readings:
+        check(1 <= len(copies) <= 2, "Unexpected number of frame copies")
+        for j, taps in enumerate(taps_by_byte):
+            diff = copies[0][j] ^ copies[-1][j]
+            for bit in range(8):
+                mask = (1 << selector) if (diff >> bit) & 1 else 0
+                for address, shift in taps:
+                    mask ^= 1 << (8 * address + ((bit - shift) & 7))
+                rhs = (copies[0][j] >> bit) & 1
+                while mask:
+                    col = mask.bit_length() - 1
+                    if col not in pivots:
+                        pivots[col] = mask, rhs
+                        break
+                    other, value = pivots[col]
+                    mask ^= other
+                    rhs ^= value
+                else:
+                    if rhs:
+                        return None  # This ROM bank contradicts a reading.
+        selector += len(copies) - 1
+
+    # For now leave one byte of each paired reading at zero. The other
+    # byte then contains the complete observed combination.
+    check(selector - len(pivots) == 48, "Unexpected number of unresolved bits")
+    result = 0
+    for col, (mask, rhs) in sorted(pivots.items()):
+        bit = ((mask & result).bit_count() ^ rhs) & 1
+        result |= bit << col
+    print(f"Rank {len(pivots)} of {selector}, leaving six paired bytes to resolve")
+    return bytearray((result & ((1 << 8192) - 1)).to_bytes(1024, "little"))
+
+
+def rol(value, amount=1):
+    return ((value << amount) | (value >> (8 - amount))) & 255
+
+
+def crc8(data):
+    state = 0xA5
+    for byte in data:
+        state ^= byte
+        for _ in range(8):
+            state = ((state << 1) ^ (7 if state & 128 else 0)) & 255
+    return state
+
+
+def slot(serial):
+    return (29 * serial + 19) & 63
+
+
+def records(ram, order):
+    out = {}
+    for i in range(64):
+        rec = bytes(ram[16 * i + j] for j in order)
+        serial = int.from_bytes(rec[1:3], "little")
+        check(slot(serial) == i, "Serial number in wrong RAM slot")
+        out[serial] = rec
+    return out
+
+
+def measurement(rec, previous, inv):
+    """Return absolute ADCs and the CRC discrepancy (zero means valid)."""
+    serial = int.from_bytes(rec[1:3], "little")
+    values = []
+    for ch in range(4):
+        lo, hi = rec[4+2*ch:6+2*ch]
+        x = 17 * ch
+        # ADD A,R4 replaces the previous carry. This second carry survives
+        # the MOVC and XORs, and is consumed by ADDC A,R4 at 0x027a.
+        carry = int(inv[lo] < x)
+        low = (inv[lo] - x - serial) & 255
+        high = ((inv[hi] - x - carry) & 255) ^ lo ^ (serial >> 8)
+        values.append((previous[ch] + (high << 8) + low) & 65535)
+    data = rec[1:4] + struct.pack("<4H", *values) + rec[12:14] + rec[15:16]
+    return values, crc8(data) ^ rec[14]
+
+
+def pair_choices(ram, addrs, order, table, inv):
+    # Four special addresses affect two ADC words in the last sample of
+    # one group. All earlier samples in this group are already known.
+    physical = addrs[0] // 16
+    serial, = [n for n in table if slot(n) == physical]
+    check(serial % 8 == 7, "Special reading is outside the group end")
+    prev = [0] * 4
+    for n in range(serial - 7, serial):
+        prev, err = measurement(table[n], prev, inv)
+        check(err == 0, "A preceding sample failed its CRC")
+
+    rec = table[serial]
+    _, initial = measurement(rec, prev, inv)
+    effects = []
+    for a, b in zip(addrs[::2], addrs[1::2]):
+        k = order.index(a % 16)
+        check(k in (4, 6, 8, 10) and b == 16 * physical + order[k+1], "Bad ADC pair")
+        merged = ram[a] ^ rol(ram[b])
+        choices = defaultdict(list)
+        for high in range(256):
+            word = (high << 8) | (merged ^ rol(high))
+            trial = rec[:k] + word.to_bytes(2, "little") + rec[k+2:]
+            _, error = measurement(trial, prev, inv)
+            choices[error].append(word)
+        effects.append(choices)
+
+    # The two words change separate ADCs. The CRC differences combine
+    # by XOR, so join the two lists on their complementary discrepancies.
+    return [(a, b) for err, group in effects[0].items() for a in group
+            for b in effects[1].get(err ^ initial, [])]
+
+
+def restore_pairs(rom, ram, order, inv, extra):
+    pairs = addresses(rom, 0x2200, 12)
+    table = records(ram, order)
+    groups = [pair_choices(ram, pairs[i:i+4], order, table, inv) for i in (0, 4, 8)]
+
+    def compatible(first, second, offset):
+        # The D2 routine at 0x0c35 adds two pairs with carry, then stores
+        # the folded low byte, a low nibble and both carry bits.
+        x = first[0] + second[1]
+        y = first[1] + second[0] + (x >> 16)
+        lo = (x & 255) ^ rol((x >> 8) & 255)
+        hi = ((y ^ (y >> 8)) & 15) | ((x >> 16) << 4) | ((y >> 16) << 5)
+        return (lo, hi) == (extra[offset], extra[offset+1])
+
+    solutions = [a + b + c for a in groups[0] for b in groups[1] if compatible(a, b, 0)
+                 for c in groups[2] if compatible(b, c, 2) and compatible(c, a, 4)]
+    check(len(solutions) == 1, "D2 record did not uniquely determine the paired readings")
+    for addr, byte in zip(pairs, struct.pack("<6H", *solutions[0])):
+        ram[addr] = byte
+    print(f"Candidate counts {list(map(len, groups))}, one D2-compatible solution")
+
+
+def replay(ram, readings, commit):
+    bitmap = sum((ram[16*i+6] == 0x5C) << (63 - i) for i in range(64))
+    check(bitmap.to_bytes(8, "big") == commit, "Commit bitmap mismatch")
+    for taps_by_byte, copies in readings:
+        rebuilt = bytearray()
+        for taps in taps_by_byte:
+            result = 0
+            for address, shift in taps:
+                result ^= rol(ram[address], shift)
+            rebuilt.append(result)
+        check(bytes(rebuilt) in copies, "Restored RAM disagrees with a serial payload")
+    print(f"Replayed {len(readings)} distinct data frames and verified the commit bitmap")
+
+
+def latest_samples(table, inv):
+    generations = {s[15] for s in table.values() if s[0] == 0x5C}
+    # Generation IDs wrap as unsigned bytes. Serial IDs wrap as 16-bit words.
+    latest, = [g for g in generations if all((g - h) % 256 < 128 for h in generations)]
+    current = {n: s for n, s in table.items() if s[0] == 0x5C and s[15] == latest}
+    first, = [n for n in current if (n - 1) % 65536 not in current]
+    starts = sorted((n for n in current if n % 8 == 0), key=lambda n: (n - first) % 65536)
+    result, complete = [], []
+    for n in starts:
+        if any(n + k not in current for k in range(8)):
+            continue
+        prev = [0] * 4
+        group = []
+        for k in range(8):
+            rec = current[n + k]
+            check(rec[3] == (k or 0x80), f"Bad group marker at {n+k}")
+            prev, err = measurement(rec, prev, inv)
+            check(err == 0, f"Bad sample CRC at {n+k}")
+            timer = int.from_bytes(rec[12:14], "little")
+            group.append((n + k, *prev, timer))
+        complete.append(n)
+        result.extend(group)
+    print(f"Generation {latest}, complete groups {complete}, {len(result)} samples with valid CRC")
+    check(len(result) == 32, "Unexpected selection of samples")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Recover the recorder's last complete groups.")
+    parser.add_argument("archive", nargs="?", type=Path, default=Path(__file__).with_name("The_Last_Witness.zip"))
+    parser.add_argument("--samples", action="store_true", help="Print the decoded sample rows.")
+    args = parser.parse_args()
+    files = read_inputs(args.archive)
+    captures = [capture(files[f"scope-{i+1}.vcd"], i) for i in (0, 1)]
+    check(captures[0][2:] == captures[1][2:], "The two metadata frames disagree")
+    commit, extra = captures[0][2:]
+    matches = []
+    for addr, data, rom in possible_roms(files):
+        readings = list(observations(rom, captures))
+        ram = recover_ram(readings)
+        if ram is not None:
+            matches.append((addr, data, rom, readings, ram))
+    check(len(matches) == 1, "ROM wiring could not be identified uniquely")
+    addr, data, rom, readings, ram = matches[0]
+    print(f"Address pins {addr}\nData pins {data}")
+    order = rom[0x16A0:0x16B0]
+    lookup = rom[0x1700:0x1800]
+    inv = bytes(lookup.index(i) for i in range(256))
+    restore_pairs(rom, ram, order, inv, extra)
+    replay(ram, readings, commit)
+    rows = latest_samples(records(ram, order), inv)
+    if args.samples:
+        print("serial,ADC0,ADC1,ADC2,ADC3,T1")
+        for row in rows:
+            print(*row, sep=",")
+    stream = b"".join(struct.pack("<6H", *row) for row in rows)
+    print(f"Hashing {len(stream)} bytes in chronological order")
+    print("BYPASS_CTF{" + hashlib.sha256(stream).hexdigest() + "}")
+
+
+if __name__ == "__main__":
+    main()

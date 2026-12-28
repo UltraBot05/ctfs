@@ -1,0 +1,9 @@
+250
+Author: devjr
+Continuum keeps the lights on. Our incident console is where the on-call crew watches the upstreams and rides out the storms — operators get dashboards, and the people who actually keep Continuum itself running get rather more than that. That back office isn't something we advertise.
+
+We've locked it down the usual way. Find the seams, work your way inward, and prove you can reach the room where the real decisions happen.
+
+Not every door that opens is the one you want — the flag's at the end of the road, not the first thing that looks like one.
+
+http://20.207.193.56:8796

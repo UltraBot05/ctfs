@@ -1,0 +1,4 @@
+{
+ "record": "Residue Mirror",
+ "specification": "Rows are p, unordered root sum, root product, a,b, quadratic tag a*v\u00b2+b*v and cubic tag v\u00b3+3*v+5 modulo p. The true integer is below 2^105.\n\nCanonical answer: decimal integer."
+}

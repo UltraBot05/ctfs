@@ -1,0 +1,11 @@
+200
+Author: devjr
+Lumora Marketplace is our shiny new storefront for authentic Indian food — customers, verified sellers, store credit, the works. Security swears it's locked down.
+
+You have a fresh customer account. The platform's internal ledger is staff only. Work your way up.
+
+🍛 http://20.207.193.56:8800/
+
+Flag format: BYPASS_CTF{...}. Everything you need is reachable from a normal browser session.
+
+http://20.207.193.56:8800

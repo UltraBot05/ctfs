@@ -1,0 +1,235 @@
+# crosstalk — Writeup
+
+**CTF:** BYPASS CTF
+**Challenge:** crosstalk
+**Category:** Forensics / Network
+**Points:** 200
+**Author:** devjr
+**Files:** `capture.pcap` and `dump.bin`
+**Flag:** `BYPASS_CTF{dns_txid_br34dcrumb_n0_s1gn4tur3_cr0ss_4rt1f4ct}`
+
+---
+
+## TL;DR
+
+A machine was "beaconing out" over DNS. The obvious data in the DNS traffic
+(the hostname being queried) is a **decoy**. The real 16-byte key is smuggled
+one byte at a time inside the **DNS transaction ID** field of each packet.
+Once you pull that key out, `dump.bin` is just a file XOR-ed against a
+SHA-256 counter-mode keystream. XOR it back and the flag is sitting in the
+middle of the output.
+
+The name "crosstalk" is the whole hint: a second signal is bleeding through a
+channel you normally ignore.
+
+---
+
+## 1. What we're given
+
+- `capture.pcap` — a tiny packet capture (16 packets, ~2 KB).
+- `dump.bin` — a 512-byte binary blob.
+
+The description says: *work out what actually left the network — that traffic
+carries a 16-byte key — then open the blob with it.*
+
+So the plan is:
+1. Find the hidden key in the pcap.
+2. Use it to decrypt `dump.bin`.
+
+---
+
+## 2. Look at the packets
+
+Open the capture in Wireshark, or just parse it with Python. All 16 packets
+are **DNS queries** going to a DNS server (10.0.0.53), one per second.
+
+Every single query asks for the exact same name. The interesting-looking part
+of that name is a long hex string:
+
+```
+6e6f745f7468655f7265616c5f6368616e6e656c.example.com
+```
+
+Decode that hex to ASCII:
+
+```python
+bytes.fromhex("6e6f745f7468655f7265616c5f6368616e6e656c").decode()
+# -> "not_the_real_channel"
+```
+
+The challenge is openly telling you: this hostname is **not** where the data
+is. Classic misdirection. The real data is hiding somewhere else in the
+packets.
+
+---
+
+## 3. Find the field that actually changes
+
+The lazy, reliable way to find a covert channel in a capture is to compare
+every packet byte-by-byte and see which fields are different from one packet
+to the next.
+
+```python
+import struct
+
+d = open("capture.pcap", "rb").read()
+off = 24                       # skip the 24-byte pcap global header
+pkts = []
+while off < len(d):
+    ts_s, ts_u, incl, orig = struct.unpack("<IIII", d[off:off+16])
+    off += 16
+    pkts.append(d[off:off+incl])
+    off += incl
+
+L = len(pkts[0])
+for pos in range(L):
+    vals = [p[pos] for p in pkts]
+    if len(set(vals)) > 1:                       # this byte differs across packets
+        print(pos, [hex(v) for v in vals])
+```
+
+Only five byte positions ever change across the 16 packets:
+
+| Field                     | Values across packets      | Verdict            |
+|---------------------------|----------------------------|--------------------|
+| IP identification         | 0x1000, 0x1001, … 0x100f   | just counting up   |
+| IP header checksum        | decreases to compensate    | derived, ignore    |
+| UDP source port           | 40000, 40001, … 40015      | just counting up   |
+| DNS transaction ID (high) | 0x55, 0x53, 0x45, 0x5f, …  | **suspicious**     |
+| DNS transaction ID (low)  | 0x32, 0x85, 0xe6, 0x42, …  | **suspicious**     |
+
+The hostname bytes never change (decoy confirmed). The only field carrying
+real, non-sequential information is the **DNS transaction ID** — the 16-bit
+number at the very start of every DNS message.
+
+---
+
+## 4. Read the DNS transaction IDs
+
+A DNS transaction ID is 2 bytes: a HIGH byte and a LOW byte. Pull both out of
+all 16 packets.
+
+```python
+txids = []
+for p in pkts:
+    ip  = p[14:]                 # strip 14-byte Ethernet header
+    ihl = (ip[0] & 0xf) * 4      # IP header length
+    udp = ip[ihl:]               # strip IP header
+    dns = udp[8:]                # strip 8-byte UDP header
+    txids.append((dns[0] << 8) | dns[1])   # first 2 bytes of DNS = transaction ID
+
+hi = bytes(t >> 8   for t in txids)        # high byte of each ID
+lo = bytes(t & 0xff for t in txids)        # low byte of each ID
+print(hi)
+print(lo.hex())
+```
+
+Output:
+
+```
+hi -> b'USE_THE_LOW_IDS!'
+lo -> 3285e642a1affbbb46ffa9749cebe34a
+```
+
+The **high bytes spell a message**: `USE_THE_LOW_IDS!`
+
+That message tells you exactly what to do: the **low bytes** are the payload.
+Those 16 low bytes are our key:
+
+```
+key = 3285e642a1affbbb46ffa9749cebe34a   (16 bytes)
+```
+
+This is the "crosstalk": two separate messages interleaved into one 16-bit
+field — a human-readable instruction in the high byte, and the actual key
+material in the low byte.
+
+---
+
+## 5. Decrypt the blob
+
+The description spells out the cipher exactly:
+
+> `dump.bin` is a raw keystream XOR (no header). The keystream is SHA-256 in
+> counter mode: for each 32-byte block i = 0,1,2,…,
+> `block_i = SHA-256(key + b"CTR" + i.to_bytes(4, "big"))`, concatenated.
+
+So the keystream is just a chain of SHA-256 hashes, and the plaintext is
+`blob XOR keystream`. No IV, no padding, no header — just XOR.
+
+```python
+import hashlib, re
+
+key  = bytes.fromhex("3285e642a1affbbb46ffa9749cebe34a")
+blob = open("dump.bin", "rb").read()
+
+ks = b""
+i = 0
+while len(ks) < len(blob):
+    ks += hashlib.sha256(key + b"CTR" + i.to_bytes(4, "big")).digest()
+    i += 1
+
+pt = bytes(a ^ b for a, b in zip(blob, ks))
+
+print(re.search(rb"BYPASS_CTF\{[^}]+\}", pt).group().decode())
+```
+
+The decrypted output is mostly random-looking filler with the flag planted in
+the middle of it:
+
+```
+BYPASS_CTF{dns_txid_br34dcrumb_n0_s1gn4tur3_cr0ss_4rt1f4ct}
+```
+
+---
+
+## 6. Full solver (copy-paste)
+
+Save next to `capture.pcap` and `dump.bin`, run with `python solve.py`.
+
+```python
+#!/usr/bin/env python3
+import struct, hashlib, re
+
+# --- 1. pull the 16 DNS transaction IDs out of the capture ---
+d = open("capture.pcap", "rb").read()
+off = 24
+txids = []
+while off < len(d):
+    _, _, incl, _ = struct.unpack("<IIII", d[off:off+16])
+    off += 16
+    p = d[off:off+incl]; off += incl
+    ip  = p[14:]; ihl = (ip[0] & 0xf) * 4
+    dns = ip[ihl:][8:]
+    txids.append((dns[0] << 8) | dns[1])
+
+hi  = bytes(t >> 8   for t in txids)      # "USE_THE_LOW_IDS!"
+key = bytes(t & 0xff for t in txids)      # the real 16-byte key
+print("hint :", hi)
+print("key  :", key.hex())
+
+# --- 2. XOR the blob against the SHA-256 CTR keystream ---
+blob = open("dump.bin", "rb").read()
+ks = b""; i = 0
+while len(ks) < len(blob):
+    ks += hashlib.sha256(key + b"CTR" + i.to_bytes(4, "big")).digest()
+    i += 1
+pt = bytes(a ^ b for a, b in zip(blob, ks))
+
+print("flag :", re.search(rb"BYPASS_CTF\{[^}]+\}", pt).group().decode())
+```
+
+---
+
+## 7. Takeaways
+
+- **The obvious channel is bait.** When a DNS capture shows one repeated,
+  weird-looking hostname, check whether it's a decoy before burning time on it.
+- **Covert data loves header fields.** Transaction IDs, IP IDs, source ports,
+  TCP sequence numbers — any field a client normally randomizes is a perfect
+  place to smuggle bytes. Diff every byte position across packets to find the
+  one that carries real information.
+- **"crosstalk" was literal:** one 16-bit field carried two messages at once
+  (a human hint in the high byte, key bytes in the low byte).
+- The flag text itself summarizes the intended path:
+  `dns_txid_breadcrumb_no_signature_cross_artifact`.

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+~$*
+# session cookies
+s.txt
+# organisers' document, not ours to publish
+*OFFICIAL WRITEUP.pdf
+*_PREVIEW.*
+BypassCTF/writeup/Writeups.zip

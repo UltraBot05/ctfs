@@ -1,0 +1,266 @@
+"""
+Firefly Archive
+Flag
+BYPASS_CTF{second_order_descent_7497eb5d25611640406119fd7a02f154}
+
+Run beside firefly-archive.zip with Python 3.11 or newer.
+Install the dependency with python -m pip install python-flint
+Run this file with python Firefly_Archive.txt
+
+The solver recovers both sets of second-order jets from their moments.
+It identifies the original lines and transformed conics, matches their
+projective parameters, and reconstructs the inverse quadratic chart.
+The curvature differences derive the key. The supplied HMAC authenticates
+the recovered flag before it is printed.
+"""
+"""Recover the two jet archives and authenticate the sealed flag."""
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import random
+import sys
+import zipfile
+from flint import nmod_mat
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT/'firefly-archive.zip'))
+from jet_spec import K, P, DEGREE, LINES, POINTS, key_for
+Z, O = K(0), K(1)
+
+def matrix(rows):
+    return nmod_mat([[int(x)%P for x in row] for row in rows], P)
+
+def monomials(d):
+    return [(a,b) for a in range(d+1) for b in range(d+1-a)]
+
+def recover_jets(coefficients):
+    import math
+    moments = {(a,b): c*pow(math.comb(DEGREE,a)*math.comb(DEGREE-a,b),-1,P)%P
+               for a,b,c in coefficients}
+    small = monomials(12)
+    def hankel(left, right, dx=0, dy=0):
+        return matrix([[moments[a+c+dx,b+d+dy] for c,d in right] for a,b in left])
+    h = hankel(small, small)
+    reduced, rank = h.rref()
+    rr = reduced.tolist()
+    pivots = []
+    for row in rr:
+        pivot = next((i for i,v in enumerate(row) if int(v)), None)
+        if pivot is not None:
+            pivots.append(pivot)
+    assert len(pivots) == rank == 3*POINTS, (rank, POINTS)
+    basis = [small[i] for i in pivots]
+    inv = hankel(basis,basis).inv()
+    tx = inv*hankel(basis,basis,dx=1)
+    ty = inv*hankel(basis,basis,dy=1)
+    n = rank
+    # A cyclic vector expresses the y multiplication operator as a polynomial in x.
+    rng = random.Random(101)
+    for _ in range(10):
+        v = matrix([[rng.randrange(P)] for _ in range(n)])
+        cols = []
+        w = v
+        for j in range(n):
+            cols.append([int(row[0]) for row in w.tolist()])
+            w = tx*w
+        krylov = matrix(list(zip(*cols)))
+        if krylov.rank() == n:
+            break
+    else:
+        raise ValueError('No cyclic vector')
+    yc = krylov.inv()*(ty*v)
+    ypoly = [int(row[0]) for row in yc.tolist()]
+    factors = tx.charpoly().factor()[1]
+    roots = []
+    for f, multiplicity in factors:
+        assert multiplicity == 3, (f, multiplicity)
+        co = [int(c) for c in f.coeffs()]
+        if len(co) == 2:
+            roots.append(K(-co[0]))
+        elif len(co) == 3:
+            c,b,_ = co
+            disc = (b*b-4*c)%P
+            imag = pow((-disc)%P,(P+1)//4,P)
+            assert imag*imag%P == (-disc)%P
+            half = pow(2,-1,P)
+            roots.extend((K(-b*half, imag*half), K(-b*half,-imag*half)))
+        else:
+            raise ValueError(f'Unexpected factor degree {len(co)-1}')
+    assert len(roots) == POINTS
+    jets = []
+    for x in roots:
+        y = slope = curve = Z
+        for c in reversed(ypoly):
+            y, slope, curve = y*x+c, slope*x+y, curve*x+slope
+        jets.append((x,y,slope,curve))
+    return jets
+
+def load():
+    with zipfile.ZipFile(ROOT/'firefly-archive.zip') as z:
+        return json.loads(z.read('instance.json'))
+
+def kernel(rows):
+    a = [list(row) for row in rows]
+    pivots = []
+    r = 0
+    for col in range(len(a[0])):
+        k = next((i for i in range(r,len(a)) if a[i][col]), None)
+        if k is None:
+            continue
+        a[r],a[k] = a[k],a[r]
+        inv = a[r][col].inverse()
+        a[r] = [v*inv for v in a[r]]
+        for i in range(len(a)):
+            if i != r and a[i][col]:
+                v = a[i][col]
+                a[i] = [x-v*y for x,y in zip(a[i],a[r])]
+        pivots.append(col)
+        r += 1
+        if r == len(a):
+            break
+    free = [i for i in range(len(a[0])) if i not in pivots]
+    result = []
+    for col in free:
+        v = [Z]*len(a[0])
+        v[col] = O
+        for row,p in enumerate(pivots):
+            v[p] = -a[row][col]
+        result.append(v)
+    return result
+
+def dot(a,b):
+    return sum((x*y for x,y in zip(a,b)),Z)
+
+def terms(x,y):
+    return (x*x,x*y,y*y,x,y,O)
+
+def lines(points):
+    result = set()
+    for i in range(len(points)):
+        for j in range(i):
+            x,y = points[i]
+            u,v = points[j]
+            line = (y-v,u-x,x*v-y*u)
+            scale = next(a for a in line if a).inverse()
+            line = tuple(a*scale for a in line)
+            members = tuple(k for k,(a,b) in enumerate(points) if not dot(line,(a,b,O)))
+            if len(members) == LINES-1:
+                result.add(members)
+    assert len(result) == LINES
+    return sorted(result)
+
+def conics(points):
+    rows = [terms(*p) for p in points]
+    rng = random.Random(218)
+    found = {}
+    for _ in range(30000):
+        subset = rng.sample(range(len(points)),5)
+        basis = kernel([rows[i] for i in subset])
+        if len(basis) != 1:
+            continue
+        conic = basis[0]
+        members = tuple(i for i,row in enumerate(rows) if not dot(row,conic))
+        if len(members) == LINES-1:
+            found[members] = conic
+            if len(found) == LINES:
+                break
+    assert len(found) == LINES, len(found)
+    return sorted(found.items())
+
+def det2(a,b):
+    return a[0]*b[1]-a[1]*b[0]
+
+def normalized_params(points, indices):
+    a,b,c = (points[i] for i in indices)
+    return [(det2(p,a)*det2(b,c))/(det2(p,c)*det2(b,a))
+            if det2(p,c) else None for p in points]
+
+def correspond(a, b):
+    ap = [j[:2] for j in a]
+    bp = [j[:2] for j in b]
+    als = lines(ap)
+    bcs = conics(bp)
+    line_maps = []
+    for al in als:
+        # x is an affine coordinate on each original line.
+        av = [(ap[i][0],O) for i in al]
+        an = normalized_params(av,(0,1,2))
+        matches = []
+        for bc,co in bcs:
+            qx,qy = bp[bc[0]]
+            fx = K(2)*co[0]*qx+co[1]*qy+co[3]
+            fy = co[1]*qx+K(2)*co[2]*qy+co[4]
+            # Lines through the chosen conic point parametrize the conic.
+            bv = [(bp[i][0]-qx,bp[i][1]-qy) if i != bc[0] else (fy,-fx) for i in bc]
+            for i in range(6):
+                for j in range(6):
+                    if j == i: continue
+                    for k in range(6):
+                        if k == i or k == j: continue
+                        bn = normalized_params(bv,(i,j,k))
+                        if set(an) == set(bn):
+                            matches.append(dict(zip(al, (bc[bn.index(v)] for v in an))))
+        assert len(matches) == 1, len(matches)
+        line_maps.append(matches[0])
+    mapping = {}
+    for m in line_maps:
+        for ai,bi in m.items():
+            if ai in mapping:
+                assert mapping[ai] == bi
+            mapping[ai] = bi
+    assert len(mapping) == len(a) and len(set(mapping.values())) == len(b)
+    return mapping
+
+def product(a,b):
+    return (a[0]*b[0], a[0]*b[1]+a[1]*b[0], a[0]*b[2]+a[1]*b[1]+a[2]*b[0])
+
+def divide(a,b):
+    x = a[0]/b[0]
+    y = (a[1]-x*b[1])/b[0]
+    z = (a[2]-x*b[2]-y*b[1])/b[0]
+    return x,y,z
+
+def quadratic_jet(jet, transform):
+    x,y,s,c = jet
+    u,v = (x,O,Z),(y,s,c)
+    ts = (product(u,u),product(u,v),product(v,v),u,v,(O,Z,Z))
+    nx,ny,den = [tuple(sum((a*t[k] for a,t in zip(row,ts)),Z) for k in range(3))
+                 for row in transform]
+    x0,x1,x2 = divide(nx,den)
+    y0,y1,y2 = divide(ny,den)
+    slope = y1/x1
+    return x0,y0,slope,(y2-slope*x2)/(x1*x1)
+
+def solve():
+    d = load()
+    a = recover_jets(d['vellum'])
+    b = recover_jets(d['glass'])
+    mapping = correspond(a,b)
+    equations = []
+    for ai,bi in mapping.items():
+        x,y = a[ai][:2]
+        t = terms(*b[bi][:2])
+        equations.append(list(t)+[Z]*6+[-x*v for v in t])
+        equations.append([Z]*6+list(t)+[-y*v for v in t])
+    null = kernel(equations)
+    assert len(null) == 1
+    v = null[0]
+    transform = [v[i:i+6] for i in range(0,18,6)]
+    records = []
+    for ai,bi in mapping.items():
+        x,y,s,c = a[ai]
+        bx,by,bs,bc = quadratic_jet(b[bi],transform)
+        assert (x,y,s) == (bx,by,bs)
+        records.append((x,y,bc-c))
+    key = key_for(records)
+    seal = d['seal']
+    ciphertext = bytes.fromhex(seal['ciphertext'])
+    mac = hmac.digest(key,b'jet-switch/v1/mac/'+ciphertext,'sha256').hex()
+    assert hmac.compare_digest(mac,seal['mac']), 'MAC failed'
+    pad = hashlib.shake_256(b'jet-switch/v1/pad/'+key).digest(len(ciphertext))
+    return bytes(x^y for x,y in zip(ciphertext,pad)).decode()
+
+if __name__ == '__main__':
+    print(solve())
+

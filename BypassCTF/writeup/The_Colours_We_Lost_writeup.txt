@@ -1,0 +1,83 @@
+# The Colours We Lost: Writeup
+
+- **Category:** Steganography
+- **Points:** 150
+- **Author:** 4N5H-007
+- **Flag:** `BYPASS_CTF{18.607,73.875}`
+
+## The challenge
+
+We get a black and white picture and a short story. The important line is:
+
+> "Three words. Three colours. One destination. Remember the order: RGB."
+
+We need to find three words, turn them into a location, and submit its latitude and longitude rounded to three decimal places.
+
+## The idea
+
+The picture looks black and white, but the file is still stored as **RGB**, so every pixel has a red, a green and a blue value. "Not everything has faded" and "Three colours" suggest that each colour channel is hiding one word.
+
+The words are in the **least significant bit (LSB)** of each channel. That is the last bit of the number. Changing it moves a colour value by only 1, which your eyes can't see. If we take just that bit and show it as pure black or white, the hidden text appears.
+
+## Step 1: Extract the hidden bits
+
+You need Python 3 with Pillow:
+
+    pip install pillow
+
+Unzip the challenge. In a new, separate folder, save this as `solve.py` and copy `The_Colours_We_Lost.png` next to it:
+
+```python
+from PIL import Image
+
+img = Image.open("The_Colours_We_Lost.png").convert("RGB")
+
+for name, channel in zip(["red", "green", "blue"], img.split()):
+    # keep only the last bit: 0 becomes black, 1 becomes white
+    channel.point(lambda v: (v & 1) * 255).save(name + "_lsb.png")
+```
+
+Run it:
+
+    python solve.py
+
+No Python? Open the image in **StegSolve** and click through to Red plane 0, Green plane 0 and Blue plane 0.
+
+## Step 2: Read the words
+
+Open the three new images. Each has a black box with a word in it, surrounded by noise.
+
+| Image | Word |
+|---|---|
+| `red_lsb.png` | IRONIC |
+| `green_lsb.png` | PARTIES |
+| `blue_lsb.png` | SOGGY |
+
+## Step 3: Find the location
+
+Three words that point to a place means **what3words**, a service that gives every 3 m square on Earth its own three-word address. Keeping the RGB order, we get:
+
+    ///ironic.parties.soggy
+
+Open https://what3words.com/ironic.parties.soggy and you land at the **Army Institute of Technology, Pune, India**.
+
+## Step 4: Get the coordinates
+
+Click **Navigate** and choose Google Maps. The coordinates are in the address bar:
+
+    https://www.google.com/maps/dir/?api=1&destination=18.606929,73.8751
+
+Even if Google shows a "We're sorry..." page instead of the map, the numbers are still in the URL.
+
+Round to three decimal places:
+
+- Latitude: 18.606929 -> **18.607**
+- Longitude: 73.8751 -> **73.875**
+
+## Flag
+
+    BYPASS_CTF{18.607,73.875}
+
+## Takeaway
+
+A picture that looks black and white can still carry three separate colour channels. In image stego, checking the LSB of each channel is a good first move.

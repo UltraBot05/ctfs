@@ -1,0 +1,4 @@
+{
+ "record": "Phase Mesh",
+ "specification": "A fictional mesh records directed phase differences modulo the listed modulus. Every unordered pair has one difference measurement `phase[b]-phase[a] mod p`. The anchored phase is exact. Hundreds of differences were altered. Infer all node phases jointly with redundant cycle evidence and identify the false records.\n\nCanonical answer: node phases in supplied node order, decimal comma-separated, then `|` and all altered edge IDs sorted ascending and comma-separated."
+}
