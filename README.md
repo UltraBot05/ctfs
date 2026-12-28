@@ -6,8 +6,8 @@ Write-ups and solvers from CTFs I have played. Right now this holds BypassCTF 20
 
 Team Buff Jesus solved 86 challenges. All of them are written up in one document:
 
-- [PDF](BypassCTF/writeup/Buff_Jesus_BypassCTF_Stage1.pdf)
-- [Word](BypassCTF/writeup/Buff_Jesus_BypassCTF_Stage1.docx)
+- [PDF](BypassCTF/Buff_Jesus_BypassCTF_Stage1.pdf)
+- [Word](BypassCTF/Buff_Jesus_BypassCTF_Stage1.docx)
 
 ### Folders
 

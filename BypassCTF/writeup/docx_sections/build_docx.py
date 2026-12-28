@@ -16,7 +16,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 HERE = Path(__file__).parent
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "Buff_Jesus_BypassCTF_Stage1.docx"
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent.parent / "Buff_Jesus_BypassCTF_Stage1.docx"
 ONLY = set(sys.argv[2:])
 REPO = "https://github.com/UltraBot05/ctfs"
 CHALL = HERE.parent.parent / "chall"
