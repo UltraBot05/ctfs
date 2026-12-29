@@ -7,3 +7,9 @@ s.txt
 *OFFICIAL WRITEUP.pdf
 *_PREVIEW.*
 BypassCTF/writeup/Writeups.zip
+
+# RAIT: working extractions and oversized challenge binaries (over GitHub's 100 MB limit)
+Rait/chal/*/extracted/
+Rait/chal/Cryp - Obscura/obscura.zip
+Rait/chal/Forensice - Lighthouse Keeper/lighthouse.zip
+Rait/**/__pycache__/

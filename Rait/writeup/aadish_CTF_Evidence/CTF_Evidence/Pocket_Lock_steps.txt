@@ -1,0 +1,22 @@
+POCKET LOCK — SOLVE EVIDENCE
+
+Reproduce:
+  python .\Pocket_Lock_reproduce.py
+
+README serial: e553aceffc
+catalog.csv match: offset 2118656 (0x205400), 266-byte ROM, rack R15
+CHIP-8 load address: 0x200
+
+The verifier waits for one keypad digit, XORs it with two immediate values,
+and ORs the result into VC. The accepted key is the XOR of each pair:
+  5A^5B  25^2E  98^95  DC^D2  EB^EB  9C^91
+  3A^35  C0^CE  11^1A  FE^F1  A6^A2  F2^FF
+
+Recovered uppercase CHIP-8 keys:
+  1BDE0DFEBF4D
+
+VC remains zero for the correct sequence; opcode 3C00 skips the failure jump
+and enters the OPEN display path.
+
+Flag:
+  RAITCTF{1BDE0DFEBF4D}

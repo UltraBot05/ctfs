@@ -1,0 +1,47 @@
+Old Backup — Reproducible solution
+=================================
+
+Flag
+----
+RAITCTF{kn0wn_pl41nt3xt_br34ks_z1pcrypt0}
+
+What was in the archive
+-----------------------
+The outer `old-backup.zip` contains an unencrypted `Crypto-old_backup/challenge.zip` and a README. The inner archive has ten entries encrypted with legacy PKZIP/ZipCrypto, all stored without compression. The file `attachment_0417.dat` is a PNG despite its `.dat` extension.
+
+The first 16 bytes of that entry are the fixed PNG header:
+
+    89504e470d0a1a0a0000000d49484452
+
+ZipCrypto is vulnerable to a known-plaintext attack. `bkcrack` recovered the inner keys from those bytes; the original password was not needed. The tool’s documented attack needs at least 12 known plaintext bytes, including a contiguous run of at least 8 bytes: https://github.com/kimci86/bkcrack/blob/master/readme.md
+
+Reproduce in Kali WSL
+--------------------
+
+1. Build `bkcrack` if it is not already installed:
+
+    git clone --depth 1 https://github.com/kimci86/bkcrack.git /tmp/bkcrack
+    cmake -S /tmp/bkcrack -B /tmp/bkcrack-build -DCMAKE_BUILD_TYPE=Release
+    cmake --build /tmp/bkcrack-build -j4
+
+2. Extract the inner ZIP and prepare the known PNG bytes:
+
+    unzip -p /mnt/c/Users/aashi/Documents/ChatGPT/RAIT/old-backup.zip Crypto-old_backup/challenge.zip > /tmp/old-backup-inner.zip
+    python3 -c 'from pathlib import Path; Path("/tmp/png-header.bin").write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d49484452"))'
+
+3. Recover the keys:
+
+    /tmp/bkcrack-build/src/cli/bkcrack -C /tmp/old-backup-inner.zip -c attachment_0417.dat -p /tmp/png-header.bin
+
+Expected keys:
+
+    beb2fba5 ac90d3ba 011117e1
+
+4. Decrypt the archive and read the flag:
+
+    /tmp/bkcrack-build/src/cli/bkcrack -C /tmp/old-backup-inner.zip -k beb2fba5 ac90d3ba 011117e1 -D /tmp/old-backup-unlocked.zip
+    unzip -p /tmp/old-backup-unlocked.zip flag.txt
+
+Verification
+------------
+The decrypted `flag.txt` contains the flag above. The decrypted archive passed Python’s ZIP CRC check (`testzip()` returned `None`), and `attachment_0417.dat` begins with the same 16-byte PNG header used for the attack.

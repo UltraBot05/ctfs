@@ -1,0 +1,14 @@
+DOOMSDAY — SOLVE EVIDENCE
+
+Reproduce:
+  python .\Doomsday_reproduce.py
+
+Static analysis: x86-64 ELF; no execution required.
+Encrypted flag block: .rodata VA 0x60c0, length 31 bytes
+  6f0502061a342115014de0e1ceecafc5c6ebd9f2f9bd88bad68a8689326c72
+
+Disassembly at 0x29c0–0x29e7 applies:
+  plain[i] = encrypted[i] XOR ((7*i + 0x3d) & 0xff)
+
+Recovered flag:
+  RAITCTF{t1ck_t0ck_b00m_d3fus3d}

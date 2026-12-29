@@ -1,0 +1,4 @@
+checkpoint OK
+tick 2^24*16/1024 eta 7.00h
+tick 2^24*32/1024 eta 6.48h
+tick 2^24*48/1024 eta 6.33h

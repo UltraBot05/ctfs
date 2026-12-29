@@ -1,0 +1,492 @@
+# Shattered — RAIT CTF 2026
+
+**Category:** Cryptography  
+**Points:** 300  
+**Provided files:** `Shattered.zip` → `Shattered/archive.pdf`, `Shattered/player.md`  
+**Flag format:** `RAITCTF{...}`
+
+## Challenge
+
+The archive's instructions said that a custody record had been sealed, redacted, and sealed again. We had to recover its *full release phrase*. Everything was inside a single PDF; there was no website or remote service to exploit.
+
+At first, the PDF only appeared to contain a final redacted record and instructions about a signature, an RSA escrow, and an encrypted attachment. The trick was that these were not three unrelated puzzles. Each stage provided the key for the next one.
+
+## 1. Inspecting the PDF and recovering the redacted text
+
+I unzipped `Shattered.zip` and examined `archive.pdf`. The current page said **FINAL (revision 2)**. It also explained that the phrase had **three parts** and that the PDF signature was a raw RSA signature over SHA-256 of the `/ByteRange` data.
+
+A PDF can be edited *incrementally*: a later revision is appended to the old bytes rather than replacing the old file. This PDF had **two `%%EOF` markers** and two cross-reference sections. That meant the supposedly redacted first revision was still present.
+
+The original page's compressed content stream (PDF object `4 0`) contained:
+
+```text
+Status: DRAFT (revision 1).
+Custodian note: release phrase, part 1 of 3:
+    RAITCTF{shattr-7XnxMJcmz
+```
+
+So the first part was:
+
+```text
+RAITCTF{shattr-7XnxMJcmz
+```
+
+The reproduction script below decompresses this original stream directly. Rendering the latest page alone would miss it.
+
+## 2. Exploiting the faulty RSA signature
+
+The PDF contained two signature dictionaries, one for each revision, with the same public modulus `N` and exponent `e = 65537`.
+
+The archive explicitly defined the raw signature scheme:
+
+```text
+H = SHA256(PDF bytes selected by /ByteRange), interpreted as an integer
+s = H^d mod N
+```
+
+The original signature didn't verify correctly. Instead of ignoring the failure, I checked whether it was a **single-branch RSA-CRT fault**. A signature that is correct modulo one of RSA's primes but wrong modulo the other reveals a factor:
+
+```python
+H = int.from_bytes(hashlib.sha256(signed_bytes).digest(), 'big')
+p = math.gcd((pow(signature, e, N) - H) % N, N)
+q = N // p
+```
+
+This produced a **nontrivial 1024-bit factor**, giving two 1024-bit primes whose product is the 2048-bit RSA modulus. Once the factorization is known, the private exponent follows:
+
+```python
+d = pow(e, -1, (p - 1) * (q - 1))
+```
+
+The first signature failed validation, while the final signature verified correctly. The vulnerability was the *faulty first signature*, not a small RSA key or a weak password.
+
+## 3. Opening the RSA escrow (part 2)
+
+The second signature dictionary had an additional `/Escrow` field. The PDF described it as RSA encryption of **32 bytes of archive key followed by a short note**.
+
+Using the private exponent from the faulty signature:
+
+```python
+plaintext = pow(escrow_ciphertext, d, N).to_bytes(256, 'big').lstrip(b'\x00')
+archive_key = plaintext[:32]
+part_2 = plaintext[32:].decode('ascii')
+```
+
+The decrypted note was:
+
+```text
+i5CgoxJta8IWZE4ulIMg7Ovt
+```
+
+Combining the first two parts gave:
+
+```text
+RAITCTF{shattr-7XnxMJcmzi5CgoxJta8IWZE4ulIMg7Ovt
+```
+
+## 4. Decrypting and authenticating the attached ledger
+
+The PDF's embedded attachment was named `ledger.sealed`. Its layout was documented on the final page:
+
+```text
+MSL1 || nonce (16 bytes) || ciphertext || tag (16 bytes)
+keystream = SHAKE-256(archive_key || nonce)
+ciphertext = plaintext XOR keystream
+tag = HMAC-SHA256(archive_key, nonce || ciphertext)[:16]
+```
+
+I first verified the authentication tag, **before trusting the decrypted bytes**. The computed HMAC matched. Then XORing the ciphertext with the SHAKE-256 stream produced a JSON ledger.
+
+The ledger specified a modular repeated-squaring challenge:
+
+```text
+t = 8589934592 = 2^33
+y = g^(2^t) mod N
+masked_tail = 354d41be5aef0ce5f65ea7ac9c551d1b2e4ce07adc1e50e2a7
+part_3 = masked_tail XOR SHAKE-256(y as 256-byte big-endian)
+```
+
+Here, the `N` and `g` are the **ledger's** values, not the earlier PDF signature's RSA modulus. The private key recovered in step 2 therefore does **not** shortcut this time-lock stage.
+
+## 5. Completing the time-lock computation
+
+The expression `g^(2^t) mod N` looks like one huge exponentiation, but the intended computation was **8,589,934,592 successive modular squarings**:
+
+```python
+x = g % N
+for _ in range(t):
+    x = (x * x) % N
+y = x
+```
+
+Each iteration depends on the previous result, so simply adding CPU threads or a GPU does not divide this single chain into independent chunks. The Python version would be unnecessarily slow, so I used a C++ helper with GNU MP (`libgmp`) for the arithmetic.
+
+The helper saved its state every **20 million squarings** in `shattered_vdf.checkpoint`, making it possible to stop and resume. The 100,000-step C++ result was also independently checked against Python arithmetic.
+
+I ran the calculation on an Apple M4 Pro and obtained the final part:
+
+```text
+rmBS1zansGnIkFyyY7yzbzDr}
+```
+
+The completed solver displayed the full flag at **1:46:18 PM IST on December 29, 2026** (see the actual terminal capture below). This was a lengthy computation, not an instant password guess. An earlier screenshot shows **2,080,000,000 / 8,589,934,592 squarings at 12:19 PM IST**, while the final screenshot shows the flag at **1:46:18 PM IST**. These two screenshots document **approximately 1 hour 27 minutes of elapsed wall-clock time between observations**; the full run was longer because 2.08 billion operations had already been completed in the first screenshot. The exact whole-run wall-clock duration was **not captured by a start/end stopwatch**, so I have not claimed an exact figure.
+
+The final progress entry was `8,580,000,000 / 8,589,934,592 (1.13353e+06 modular squares/s)`. That rate is what the running C++ program printed for work performed since its most recent launch/checkpoint resume, not a verified average for all work across machines. Progress was checkpointed every 20 million iterations; the computation began on WSL and was continued on the Apple M4 Pro. This explains both the long run and why the solve could be resumed without losing earlier progress.
+
+## 6. Reproducing the entire solve
+
+Only the original `archive.pdf` is needed as challenge input. The following two files contain the full solver; there is no need to trust a hardcoded decrypted ledger or download intermediate results.
+
+First, extract `Shattered.zip`, and copy `Shattered/archive.pdf` into the same directory as the two scripts below.
+
+**Linux / WSL prerequisites:**
+
+```bash
+sudo apt update
+sudo apt install -y python3 g++ libgmp-dev
+```
+
+**macOS prerequisites:**
+
+```bash
+brew install gmp
+```
+
+Save the following as **`solve_shattered.py`**:
+
+```python
+#!/usr/bin/env python3
+"""Reproduce the RAIT CTF Shattered solve from archive.pdf.
+
+Put archive.pdf, solve_shattered.py and shattered_timelock.cpp in the same
+folder, then run: python3 solve_shattered.py
+
+Add --prepare-only to verify the signature / escrow / ledger stages without
+running the long time-lock computation.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import math
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def pdf_sig_hex(sig, key):
+    match = re.search(rb'/' + re.escape(key) + rb'\s*<([0-9a-fA-F]+)>', sig)
+    if match is None:
+        raise ValueError(f'Cannot find hex field {key.decode()}')
+    return int(match.group(1), 16)
+
+
+def pdf_sig_decimal(sig, key):
+    match = re.search(rb'/' + re.escape(key) + rb'\s+(\d+)', sig)
+    if match is None:
+        raise ValueError(f'Cannot find number field {key.decode()}')
+    return int(match.group(1))
+
+
+def read_pdf_object(data, number):
+    match = re.search(
+        rb'(?m)^' + str(number).encode() + rb'\s+0\s+obj\b(.*?)\bendobj',
+        data, re.S,
+    )
+    if match is None:
+        raise ValueError(f'Cannot find PDF object {number}')
+    return match.group(1)
+
+
+def read_pdf_stream(data, number):
+    obj = read_pdf_object(data, number)
+    length_match = re.search(rb'/Length\s+(\d+)', obj)
+    stream_match = re.search(rb'\bstream\r?\n', obj)
+    if length_match is None or stream_match is None:
+        raise ValueError(f'Object {number} has no direct-length stream')
+    size = int(length_match.group(1))
+    return obj[stream_match.end():stream_match.end() + size]
+
+
+def recover(pdf):
+    # The original draft is an earlier revision, not overwritten by the final one.
+    draft = zlib.decompress(read_pdf_stream(pdf, 4))
+    first_match = re.search(rb'RAITCTF\{[A-Za-z0-9_-]+', draft)
+    if not first_match:
+        raise ValueError('Part 1 not found in the original PDF content stream')
+    first = first_match.group().decode('ascii')
+    print('[+] Part 1, recovered from revision 1:', first)
+
+    # Both revisions have a PDF signature dictionary. The first one has
+    # a faulty RSA-CRT signature, revealing a nontrivial factor of its modulus.
+    signatures = re.findall(
+        rb'(?m)^\d+\s+0\s+obj\s*\n(<<\s*/Type\s*/Sig\b.*?>>)\s*\nendobj',
+        pdf, re.S,
+    )
+    if len(signatures) != 2:
+        raise ValueError(f'Expected two signature revisions, got {len(signatures)}')
+    original, final = signatures
+    n = pdf_sig_hex(original, b'N')
+    e = pdf_sig_decimal(original, b'E')
+    signed_value = pdf_sig_hex(original, b'Contents')
+    byte_range = re.search(rb'/ByteRange\s*\[([^]]+)\]', original)
+    if byte_range is None:
+        raise ValueError('No /ByteRange in the original signature')
+    a, b, c, d = map(int, byte_range.group(1).split())
+    signed_bytes = pdf[a:a+b] + pdf[c:c+d]
+    digest = int.from_bytes(hashlib.sha256(signed_bytes).digest(), 'big')
+    p = math.gcd((pow(signed_value, e, n) - digest) % n, n)
+    if p in (1, n):
+        raise ValueError('Original signature did not yield a usable factor')
+    q = n // p
+    assert p * q == n
+    assert pdf_sig_hex(final, b'N') == n
+    assert pdf_sig_decimal(final, b'E') == e
+    print(f'[+] Faulty RSA signature exposed the factors ({p.bit_length()} + {q.bit_length()} bits)')
+
+    # Use the recovered private key to decrypt the final revision's escrow.
+    private_exponent = pow(e, -1, (p - 1) * (q - 1))
+    ciphertext = pdf_sig_hex(final, b'Escrow')
+    plaintext = pow(ciphertext, private_exponent, n).to_bytes(256, 'big').lstrip(b'\0')
+    if len(plaintext) < 33:
+        raise ValueError('Escrow plaintext too short')
+    archive_key = plaintext[:32]
+    second = plaintext[32:].decode('ascii')
+    print('[+] Part 2, recovered from RSA escrow:', second)
+
+    # Follow the embedded file specification to its PDF stream.
+    attachment_ref = re.search(rb'/EF\s*<<\s*/F\s+(\d+)\s+0\s+R', pdf)
+    if attachment_ref is None:
+        raise ValueError('Cannot locate ledger.sealed attachment')
+    attachment = read_pdf_stream(pdf, int(attachment_ref.group(1)))
+    if not attachment.startswith(b'MSL1') or len(attachment) < 36:
+        raise ValueError('Invalid MSL1 ledger')
+    nonce = attachment[4:20]
+    payload = attachment[20:-16]
+    tag = attachment[-16:]
+    expected_tag = hmac.new(archive_key, nonce + payload, hashlib.sha256).digest()[:16]
+    if not hmac.compare_digest(tag, expected_tag):
+        raise ValueError('Ledger HMAC verification failed')
+    keystream = hashlib.shake_256(archive_key + nonce).digest(len(payload))
+    ledger_json = bytes(x ^ y for x, y in zip(payload, keystream))
+    ledger = json.loads(ledger_json)
+    assert ledger['record'] == '4E2388BB'
+    print('[+] Ledger authenticated: HMAC-SHA256 tag matches')
+    print('[+] Ledger decrypted: t =', ledger['t'])
+    print('[+] Combined recovered prefix:', first + second)
+    return first + second, ledger
+
+
+def compile_helper():
+    cpp = ROOT / 'shattered_timelock.cpp'
+    exe = ROOT / 'shattered_timelock'
+    if exe.exists() and exe.stat().st_mtime >= cpp.stat().st_mtime:
+        return exe
+    compiler = 'clang++' if sys.platform == 'darwin' else 'g++'
+    if not shutil.which(compiler):
+        raise SystemExit(f'Missing {compiler}. Install a C++ compiler first.')
+    cmd = [compiler, '-O3', '-std=c++17', str(cpp)]
+    if sys.platform == 'darwin':
+        if not shutil.which('brew'):
+            raise SystemExit('Install Homebrew and run: brew install gmp')
+        prefix = subprocess.check_output(['brew', '--prefix', 'gmp'], text=True).strip()
+        cmd += ['-I' + prefix + '/include', '-L' + prefix + '/lib']
+    cmd += ['-lgmp', '-o', str(exe)]
+    print('[+] Compiling native GMP time-lock helper', flush=True)
+    subprocess.run(cmd, check=True)
+    return exe
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--prepare-only', action='store_true', help='Recover the first two parts and ledger without running the VDF')
+    args = parser.parse_args()
+    prefix, ledger = recover((ROOT / 'archive.pdf').read_bytes())
+    if args.prepare_only:
+        return
+    exe = compile_helper()
+    target = int(ledger['t'])
+    # This is intentionally the same checkpoint name as the verified solver.
+    # Copying an existing checkpoint into this directory allows resumption.
+    result = subprocess.run(
+        [str(exe), format(ledger['N'], 'x'), format(ledger['g'], 'x'),
+         str(ROOT / 'shattered_vdf.checkpoint'), str(target)],
+        check=True, stdout=subprocess.PIPE, text=True,
+    )
+    y = int(result.stdout.strip(), 16)
+    assert 0 <= y < ledger['N']
+    masked_tail = bytes.fromhex(ledger['tail'])
+    mask = hashlib.shake_256(y.to_bytes(256, 'big')).digest(len(masked_tail))
+    third = bytes(a ^ b for a, b in zip(masked_tail, mask)).decode('ascii')
+    flag = prefix + third
+    assert flag.startswith('RAITCTF{') and flag.endswith('}')
+    print('[+] Part 3 decrypted:', third)
+    print('[FLAG]', flag)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+Save the following as **`shattered_timelock.cpp`**:
+
+```cpp
+#include <gmp.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+static constexpr uint64_t EXPECTED = 8589934592ULL;
+static constexpr uint64_t INTERVAL = 20000000ULL;
+
+// The checkpoint is updated atomically, so SIGKILL / power loss cannot corrupt
+// the last good saved value. The next run automatically resumes.
+static void save(const std::string& fn, uint64_t step, const mpz_t x) {
+    std::string tmp = fn + ".tmp";
+    FILE* fp = fopen(tmp.c_str(), "wb");
+    if (!fp) throw std::runtime_error("Cannot open checkpoint");
+    fprintf(fp, "%llu\n", (unsigned long long)step);
+    mpz_out_str(fp, 16, x);
+    fputc('\n',fp);
+    if (fclose(fp)) throw std::runtime_error("Failed to save checkpoint");
+    if (rename(tmp.c_str(), fn.c_str())) throw std::runtime_error("Cannot rename checkpoint");
+}
+static uint64_t load(const std::string& fn, mpz_t x) {
+    FILE* fp = fopen(fn.c_str(), "rb");
+    if (!fp) return 0;
+    unsigned long long step = 0;
+    if (fscanf(fp, "%llu", &step) != 1 || mpz_inp_str(x,fp,16) == 0) {
+        fclose(fp);
+        throw std::runtime_error("Invalid checkpoint");
+    }
+    fclose(fp);
+    return static_cast<uint64_t>(step);
+}
+
+int main(int argc, char** argv) {
+    if(argc < 4 || argc > 5) {
+        std::cerr << "usage: shattered_timelock N_hex g_hex checkpoint [target_for_test]\n";
+        return 2;
+    }
+    uint64_t target = argc == 5 ? std::stoull(argv[4]) : EXPECTED;
+    mpz_t n,x;
+    mpz_inits(n,x,nullptr);
+    if (mpz_set_str(n,argv[1],16) != 0 || mpz_set_str(x,argv[2],16) != 0) return 2;
+    std::string checkpoint(argv[3]);
+    uint64_t start = load(checkpoint,x);
+    if (start > target) { std::cerr << "Checkpoint beyond target\n"; return 3; }
+    auto clock0 = clock();
+    for (uint64_t i=start; i<target; ++i) {
+        mpz_mul(x,x,x);
+        mpz_mod(x,x,n);
+        if ((i+1) % INTERVAL == 0) {
+            save(checkpoint,i+1,x);
+            double sec = double(clock()-clock0)/CLOCKS_PER_SEC;
+            std::cerr << "Completed " << (i+1) << "/" << target
+                      << " (" << (i+1-start)/(sec?sec:1) << " modular squares/s)\n";
+        }
+    }
+    save(checkpoint,target,x);
+    mpz_out_str(stdout,16,x);
+    fputc('\n',stdout);
+    mpz_clears(n,x,nullptr);
+}
+```
+
+First verify the fast stages, without waiting for the time-lock:
+
+```bash
+python3 solve_shattered.py --prepare-only
+```
+
+Expected output (the original PDF is parsed directly):
+
+```text
+[+] Part 1, recovered from revision 1: RAITCTF{shattr-7XnxMJcmz
+[+] Faulty RSA signature exposed the factors (1024 + 1024 bits)
+[+] Part 2, recovered from RSA escrow: i5CgoxJta8IWZE4ulIMg7Ovt
+[+] Ledger authenticated: HMAC-SHA256 tag matches
+[+] Ledger decrypted: t = 8589934592
+[+] Combined recovered prefix: RAITCTF{shattr-7XnxMJcmzi5CgoxJta8IWZE4ulIMg7Ovt
+```
+
+Now run the full solver:
+
+```bash
+python3 solve_shattered.py
+```
+
+On macOS, to prevent idle sleep during the computation:
+
+```bash
+caffeinate -i python3 solve_shattered.py
+```
+
+The script compiles the C++ helper when needed. During the long computation, progress appears every 20 million operations. An existing `shattered_vdf.checkpoint` from the earlier verified solver can be copied into this directory to **resume** rather than restart. The checkpoint's existing modulus, starting value and count must correspond to this challenge; don't reuse checkpoints from other challenges.
+
+Representative tail of the actual terminal run:
+
+```text
+Completed 8540000000/8589934592 (1.13294e+06 modular squares/s)
+Completed 8560000000/8589934592 (1.13324e+06 modular squares/s)
+Completed 8580000000/8589934592 (1.13353e+06 modular squares/s)
+RAITCTF{shattr-7XnxMJcmzi5CgoxJta8IWZE4ulIMg7OvtrmBS1zansGnIkFyyY7yzbzDr}
+```
+
+When using `solve_shattered.py` from this writeup, the final line is prefixed `[FLAG]`, and the program also shows the decoded third part. The earlier verified solver printed the flag without that label.
+
+## 7. Flag, runtime evidence and screenshot descriptions
+
+**Final recovered flag:**
+
+```text
+RAITCTF{shattr-7XnxMJcmzi5CgoxJta8IWZE4ulIMg7OvtrmBS1zansGnIkFyyY7yzbzDr}
+```
+
+### Evidence timeline
+
+| Time (IST, December 29, 2026) | Evidence visible | What it establishes |
+| --- | --- | --- |
+| **12:19 PM** | `2,080,000,000 / 8,589,934,592` modular squarings on the Mac terminal | The time-lock computation was actively running and had reached approximately 24.2%. |
+| **1:46:18 PM** | Terminal shows the last progress line (`8,580,000,000 / 8,589,934,592`) followed by the complete `RAITCTF{...}` flag | The long repeated-squaring stage completed and the last phrase segment was decrypted. |
+
+**Documented elapsed time:** about **1 hour 27 minutes** between the first and last screenshots. **This is a lower bound on the total effort, not the exact total runtime**: the earlier screenshot was taken after billions of operations were already complete, and the run also included a resume from an earlier checkpoint.
+
+### Screenshot 00 — Time-lock computation in progress (supporting evidence)
+
+![Mac terminal at 12:19 PM displaying repeated-squaring checkpoints through 2.08 billion out of 8.59 billion, with increasing measured speed.](screenshots/00_timelock_progress.png)
+
+**Description:** This screenshot was captured at **12:19 PM IST**. The macOS menu bar provides the timestamp; the Ghostty terminal shows the ongoing modular-squaring loop with the latest visible checkpoint at **2.08 billion operations**. The machine's power panel is open in the screenshot, but the relevant evidence is the live computational progress, not the wattage. This is supplementary duration evidence and does **not**, by itself, prove that the flag was solved.
+
+### Screenshot 01 — Final computation and recovered flag (required solve evidence)
+
+![Mac terminal with modular-squaring progress through 8.58 billion and the complete recovered RAITCTF flag printed at 13:46:18.](screenshots/01_flag_recovered.png)
+
+**Description:** This screenshot shows the C++ GMP time-lock solver reaching its final logged checkpoint at **8.58 billion of 8.59 billion operations**, followed by the Python solver printing the complete flag. The prompt clock at the bottom right reads **13:46:18**, confirming the completion time. Together with Screenshot 00, it documents the lengthy execution and the actual recovery of the flag from the encrypted tail. This is the first of the two main RAIT CTF evidence screenshots.
+
+### Screenshot 02 — Correct flag submission (required acceptance evidence; to add)
+
+**Description to use once captured:** The RAIT CTF website displaying the **Shattered** challenge and a successful/accepted flag submission. This independently confirms that the recovered flag was accepted by the platform. Save the authentic screenshot as `screenshots/02_flag_accepted.png` and then add the following Markdown image line beneath the description:
+
+```markdown
+![RAIT CTF Shattered challenge page confirming that the recovered flag was accepted.](screenshots/02_flag_accepted.png)
+```
+
+**Status:** Screenshot 02 was not supplied when this writeup was prepared. The file has intentionally **not** been fabricated or included. Screenshots 00 and 01 are genuine captures supplied during the solve.
+
+## Conclusion
+
+The core exploit was a faulty RSA signature retained in an earlier PDF revision. That exposed the RSA private key, which decrypted the archive key and the second phrase segment. The archive key authenticated and decrypted the embedded ledger. Finally, the ledger led to a sequential repeated-squaring time-lock that unmasked the last 25 bytes of the flag.
+
+**Takeaway:** Redaction that only appends a new PDF revision leaves previous content recoverable, and one faulty RSA-CRT signature can compromise an otherwise strong RSA key.

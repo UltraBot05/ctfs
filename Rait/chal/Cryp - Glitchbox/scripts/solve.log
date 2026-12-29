@@ -1,0 +1,24 @@
+unknown s coeffs 154
+exact constraints 30
+pivots 29 free 125
+LLL 50 s
+shortest after LLL 6351.6 (target ~23)
+BKZ 10 4 s, shortest 4228.9
+BKZ 14 3 s, shortest 4068.3
+BKZ 18 4 s, shortest 3286.5
+BKZ 22 5 s, shortest 3159.0
+BKZ 26 6 s, shortest 2713.6
+BKZ 30 6 s, shortest 2322.8
+BKZ 32 4 s, shortest 2038.8
+BKZ 34 3 s, shortest 1913.0
+BKZ 36 7 s, shortest 1658.1
+BKZ 38 7 s, shortest 1564.1
+BKZ 40 10 s, shortest 1319.6
+BKZ 42 7 s, shortest 1170.8
+BKZ 44 10 s, shortest 1195.8
+BKZ 46 66 s, shortest 1091.9
+BKZ 48 70 s, shortest 1009.9
+BKZ 50 73 s, shortest 884.1
+BKZ 52 97 s, shortest 17.0
+s recovered: row 0 beta 54 | s0[:16] = [-1, 2, 0, -2, 1, -1, 1, -1, 2, 1, 0, 1, 2, 1, 2, 0]
+DONE

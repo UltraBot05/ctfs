@@ -1,0 +1,150 @@
+
+--- PAGE 1 ---
+Ancient Script
+RAITCTF 2026 · Reverse Engineering · 100 pts
+Flag: RAITCTF{9146c7d57233f092}
+First look
+The zip only has two files — a README and one big text file. Unzipped and listed them, then read the
+README. It is short and tells you everything you need:
+“The archivist stamped folio 2794 for tonight’s demonstration. Recover the 16-character key that
+makes its Brainfuck program print YES. Each line of scrolls.txt holds an independent program after a
+tab. Use zero-initialized, wrapping 8-bit cells. Submit the key in lowercase inside RAITCTF{...}.”
+Unzipping, listing the folder, the README, and pulling out folio 2794.
+scrolls.txt is 4096 lines. Every line starts with a folio id, a tab, and then a Brainfuck program. The
+README points at folio 2794, so that is the one we need — the grep at the bottom of the screenshot
+shows the start of it.
+Reading the program
+The folio 2794 program is 1,972 characters long and it is very repetitive. It is 16 identical blocks, then a
+small printer at the end:
+,  ++++...++++  ----...----  [[-]>[-]+<]     x16  (one per key character)
+>>+<[->-> ... prints YES ... [-]<]
+>[-> ... prints NO ... [-]<]
+
+--- PAGE 2 ---
+Each block does the same thing: , reads one character, the run of + and - adds a constant to it (8-bit
+cells, so it wraps), and [[-]>[-]+<] is basically a “did it not become zero?” flag — if the cell is non-zero, it
+is cleared and the cell on the right gets set to 1. After all 16 checks, the little loop at the end prints YES
+only if that flag never got set, otherwise NO.
+So every block only accepts one character: the c where (c + delta) mod 256 = 0, i.e. c = (−delta) mod
+256, with delta = (number of +) − (number of −) in that block.
+Getting the key
+Splitting the line on [[-]>[-]+<] gives 17 pieces — the first 16 are the checks (each starting with a
+comma), the last one is the printer. Counting the plus and minus signs in each of the first 16 pieces:
+Block
++
+−
+delta mod 256
+key byte
+char
+1
+4
+61
+199
+57
+9
+2
+28
+77
+207
+49
+1
+3
+26
+78
+204
+52
+4
+4
+31
+85
+202
+54
+6
+5
+11
+110
+157
+99
+c
+6
+16
+71
+201
+55
+7
+7
+20
+120
+156
+100
+d
+8
+13
+66
+203
+53
+5
+9
+20
+75
+201
+55
+7
+10
+18
+68
+206
+50
+2
+11
+22
+73
+205
+51
+3
+12
+14
+65
+205
+51
+3
+13
+22
+124
+154
+102
+f
+14
+16
+64
+208
+48
+0
+15
+18
+75
+199
+57
+9
+16
+4
+54
+206
+50
+2
+The last column, top to bottom, is the key: 9146c7d57233f092.
+Checking it
+Guessing is not great, so I wrote a tiny Brainfuck interpreter in Python (same script does the splitting
+and the key) and ran the folio 2794 program with the key:
+Ancient Script — RAITCTF writeup
+Page 2 of 3
+
+--- PAGE 3 ---
+Solver script and the run — the correct key prints YES, a wrong one prints NO.
+With 9146c7d57233f092 it prints YES; with a wrong key (16 zeroes) it prints NO. That is the
+confirmation.
+Flag
+RAITCTF{9146c7d57233f092}
+Key in lowercase: 9146c7d57233f092.
+Ancient Script — RAITCTF writeup
+Page 3 of 3

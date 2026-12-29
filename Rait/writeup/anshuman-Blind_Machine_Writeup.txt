@@ -1,0 +1,52 @@
+
+--- PAGE 1 ---
+Blind Machine — RAIT CTF Writeup
+Category: Reverse Engineering  |  Points: 500  |  Flag Format: RAITCTF{...}
+For this challenge we're given a single archive, blind-machine.zip , with no remote server or netcat
+endpoint. Everything needed to recover the flag is offline.
+1. Extracting & Checking the Files
+Unzipping the archive gives us a stripped 64-bit ELF binary ( blind-machine ), a tiny 59-byte
+WebAssembly module ( renderer.wasm ), and a plates/ folder containing 4 rendered images ( plate-0
+through plate-3 in both PNG and PPM formats).
+Dumping renderer.wasm with wasm2wat shows it only exports a single function f(x) that does a short
+mix of XOR, multiplication, left-rotation, addition, and a 16-bit mask:
+f(x) = (rotl32((x ^ 0x5a17) * 0x45d9f3b, 11) + 0x9e37) & 0xffff
+
+--- PAGE 2 ---
+Extracting the challenge files and decompiling renderer.wasm
+2. Inspecting the Binary & .rodata
+Running strings on blind-machine shows it loads renderer.wasm and supports --render and --
+render-all to generate the plate PPMs. Looking at the .rodata dump with objdump -s -j .rodata ,
+there's a table of 40 uint16_t values sitting right at offset 0x31c0 (right before the background/grid
+color bytes).
+One thing that immediately stood out about those 40 values is how small they all are: every single one is
+between 0 and 14 , with ten 0 s and eight 1 s. That's not random data — it looks a lot like a counter
+from a brute-force search loop ( w = 0, 1, 2, ... ) stopping on a 2-bit condition (probability ~1/4).
+
+--- PAGE 3 ---
+Strings output and .rodata section showing the 40-word table at 0x31c0
+3. Reversing the Glyph Logic
+Disassembling blind-machine around 0x1a3b shows how each of the 40 cells (index i = 0..39 ,
+plate = i // 10 ) is processed before drawing:
+First, it computes the input to renderer.wasm : x = ((plate + 1) * 33 + i * 23 + 0x45) ^
+words[i] .
+It runs the custom WASM VM on x to get f(x) , then XORs it with another per-cell constant: r9 = (i
+* 0x53 + plate * 11) ^ f(x) .
+Finally, the low 6 bits ( r9 & 0x3f ) pick the glyph's shape (bits 0–1), tick rotation (bits 2–3), x-flip (bit 4,
+only visible on the asymmetric C-shape), and center mark ( - or O , bit 5).
+
+--- PAGE 4 ---
+Disassembly around 0x1a3b showing the input calculation and WASM bytecode loop
+4. Recovering the Flag
+Since words[i] is always between 0 and 14, the generator script couldn't have been matching all 6 bits
+of the glyph (which would take ~64 tries on average). Instead, checking what 2-bit property of r9 & 0x3f
+never collides for any w < words[i] across all 40 entries points straight to the two alternating bit-parity
+masks:
+p2 = parity(lo6 & 0b101010) (bits 5, 3, 1)
+p1 = parity(lo6 & 0b010101) (bits 4, 2, 0)
+Concatenating p2 then p1 for all 40 glyphs gives 80 bits (10 ASCII characters). Writing a short Python
+script to reproduce wasm_f and extract those bits prints the flag:
+
+--- PAGE 5 ---
+Solver script and recovered flag
+RAITCTF{N0r1h_5tar}

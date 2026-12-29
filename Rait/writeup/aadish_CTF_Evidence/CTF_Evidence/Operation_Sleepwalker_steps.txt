@@ -1,0 +1,17 @@
+Operation Sleepwalker — evidence steps
+======================================
+
+1. Verified the E01 SHA-256 against the acquisition log and reconstructed its
+   100,663,296-byte NTFS volume from EWF chunks.
+2. Read MachineGuid from SOFTWARE, matched it to version.dll, recovered the
+   XOR-obfuscated journal salt, and derived K_journal with HKDF-SHA256.
+3. Read X-Edge-Ref values from raw HTTP responses, derived each session key,
+   and authenticated/decrypted all 332 POST records.
+4. Reassembled the 95 file chunks by sequence number. Identified missing
+   sequences 103–125 and compared the sparse ZIP against local E01 files.
+5. Confirmed 11 ZIP member CRCs from observed packet bytes and all 14 member
+   CRCs from intact local files. The PowerShell-history token was rejected by
+   the challenge grader; no accepted flag was recovered from the supplied files.
+
+The two PNGs for this challenge are Operation_Sleepwalker_01_key_timeline.png
+and Operation_Sleepwalker_02_recovery_and_flag.png.

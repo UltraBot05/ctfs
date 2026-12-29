@@ -1,0 +1,19 @@
+FIRST BOOT — SOLVE EVIDENCE
+
+Reproduce:
+  python .\First_Boot_reproduce.py
+
+README label: 83c7c1d2a8
+catalog.csv match: build B14fb, station tern, LBA 0x14fb
+Selected sector: 512 bytes, BIOS signature 55 aa
+Expected table at sector offset 0x1ee:
+  f0fae4edd5d8c395cb64692228104918
+
+Boot check per character:
+  input[i] XOR ((0xc6 + 7*i) mod 256) == table[i]
+
+Recovered 16-character access code:
+  6706713b5ae121a7
+
+Flag:
+  RAITCTF{6706713b5ae121a7}

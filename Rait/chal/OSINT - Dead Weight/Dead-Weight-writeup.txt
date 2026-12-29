@@ -1,0 +1,328 @@
+# Dead Weight — RAITCTF 2026 OSINT Writeup
+
+**Category:** OSINT  
+**Files:** `Dead-Weight.pdf`, `Splice.csv`  
+**Method:** Apollo 17 mission-record correlation, modular arithmetic, and Lunar Sample Compendium figure-caption lookup
+
+> **Flag (reconstructed):** `RAITCTF{50327577_53520758_46415178_48134268_46116019}`
+>
+> **Verification:** The supplied CSV reproduces the reconstructed flag using the solver below. This writeup documents the reconstruction; no platform acceptance screenshot is included.
+
+## Screenshot evidence — one image
+
+![Figure 1 — Final Apollo 17 reconstruction showing the five surviving cards, signed gravity values, spoken bag numbers, rock samples, and selected NASA photo IDs.](screenshots/01-final-reconstruction.png)
+
+**Figure 1. Final reconstruction.** The five surviving cards are arranged in signed-gravity order (N, P, J, R, C). The table records each card's recovered gravity difference, three-digit sample bag, rock sample and selected S-series photograph. This is the single screenshot supplied with the writeup; the calculations and final flag are reproducible using the solver in Section 5.
+
+## 1. Identify the original mission experiment
+
+The PDF describes two vibrating strings inside a heated assembly on a crewed lunar vehicle, with astronauts reading **nine digits**, the first seven of which represented the gravimeter display. This is Apollo 17's **Traverse Gravimeter Experiment (TGE)**.
+
+NASA's *Traverse Gravimeter Experiment Final Report* (April 1973), Table 11-1, contains field-station measurements with the updated lunar-module (LM) baseline, **display difference**, and **signed gravity difference in milligals**. The masked value in `Splice.csv` is **not** itself a signed mGal measurement; its sign belongs to the seven-digit **display difference**.
+
+Source: https://ntrs.nasa.gov/api/citations/19730015763/downloads/19730015763.pdf (Table 11-1, printed pages 67–68).
+
+This distinction matters: a **positive** display difference can correspond to a **negative** signed gravity change.
+
+Matching all eight cards gives:
+
+| Card | Station | Recovered display difference | Signed mGal | Status |
+|---|---|---:|---:|---|
+| N | 2 | +1352 | -43.88 | Keep |
+| P | 6 | +0848 | -27.52 | Keep |
+| J | 8 | +0748 | -24.28 | Keep (larger magnitude at Station 8) |
+| F | 8 | +0710 | -23.04 | Remove (Station 8 duplicate) |
+| V | 5 | +0114 | -3.70 | Remove (kilogram soil at CUT) |
+| R | 9 | -0047 | +1.53 | Keep (larger magnitude at Station 9) |
+| B | 9 | -0029 | +0.94 | Remove (Station 9 duplicate) |
+| C | 4 | -0075 | +2.43 | Keep |
+
+## 2. Decode the two reel clocks
+
+According to the PDF, reel counters wrap modulo **1,000,000**, run at **18, 24, 25, or 30 counts per second**, and one reel runs backwards. The equation is:
+
+```text
+counter ≡ zero + rate × elapsed_seconds (mod 1,000,000)
+zero    ≡ pilot_counter - rate × pilot_GET_seconds (mod 1,000,000)
+```
+
+The astronaut's **PILOT** full-display utterance is located in the annotated Apollo 17 Lunar Surface Journal. All PILOTs on the same reel must yield the same `zero`. Trying the eight signed rates produces exactly one solution per reel:
+
+```text
+Reel X: rate +25 counts/second, zero 056183
+Reel Y: rate -24 counts/second, zero 395211
+```
+
+With those calibration values, search the interval less than one hour around each PILOT for the unique time matching its CUT counter.
+
+| Card | Reel | PILOT GET | CUT GET recovered | Spoken bag |
+|---|---|---|---|---|
+| J | Y | 167:26:42 | 167:03:29 | 464 |
+| C | X | 145:53:39 | 145:51:10 | 461 |
+| V | X | 146:51:23 | 146:47:32 | 467 |
+| R | Y | 168:24:25 | 168:16:24 | 481 |
+| P | Y | 165:52:47 | 165:12:03 | 535 |
+| N | X | 143:08:20 | 143:30:22 | 503 |
+| B | Y | 168:29:42 | 168:18:15 | 482 |
+| F | Y | 167:17:31 | 167:00:24 | 564 |
+
+The instruction to use the **exact CUT line** is important: for example, Mission Control repeats the wrong bag number at one stop; it is the astronaut's exact words that matter. At **145:51:10**, Schmitt says bag **461** (Houston's reply miscopies it as 561).
+
+At **146:47:32**, Cernan says bag **467** contains the requested *kilogram*. Therefore card V is the explicitly excluded soil collection.
+
+Source journal pages:
+
+- Station 2: https://apollojournals.org/alsj/a17/a17.sta2.html (143:30:22, bag 503)
+- Station 4: https://apollojournals.org/alsj/a17/a17.sta4.html (145:51:10, bag 461)
+- Station 5: https://apollojournals.org/alsj/a17/a17.sta5.html (146:47:32, bag 467 and kilogram soil)
+- Station 6: https://apollojournals.org/alsj/a17/a17.sta6.html (165:12:03, bag 535)
+- Station 8: https://apollojournals.org/alsj/a17/a17.sta8.html (167:00:24 bag 564 and 167:03:29 bag 464)
+- Station 9: https://apollojournals.org/alsj/a17/a17.sta9.html (168:16:24 bag 481 and 168:18:15 bag 482)
+
+## 3. Select the five cards and identify rocks
+
+At Station 8, `J` (-24.28 mGal) beats `F` (-23.04 mGal) by larger absolute magnitude. At Station 9, `R` (+1.53 mGal) beats `B` (+0.94 mGal). `V` is removed because its CUT is the kilogram soil collection.
+
+Sorting the five survivors from most negative signed mGal to most positive gives:
+
+```text
+N -> P -> J -> R -> C
+```
+
+Follow the *rock material* discussed at each CUT, not arbitrary loose soil or residue, into the Lunar Sample Compendium:
+
+| Card | Bag | Recovered rock | Why this sample |
+|---|---|---|---|
+| N | 503 | 72415 | Crystalline white dunite clast, chipped at Station 2 |
+| P | 535 | 76215 | Spalled breccia fragment beside the gnomon at Station 6 |
+| J | 464 | 78255 | Chipped bottom-of-boulder norite; 78256 later fitted to 78255, so use parent **78255** |
+| R | 481 | 79175 | Frothy glass agglutinate at Station 9 |
+| C | 461 | 74275 | Basalt collected near the trench at Station 4 |
+
+## 4. Correct the one-card figure shift
+
+The PDF says the printer was one card ahead. Therefore the `FIG / VIEW` written on **each card describes the next rock** in the ordered row of survivors, wrapping around. To find a particular rock's photograph, read the **preceding card's** FIG/VIEW. For N, the preceding card wraps around to C.
+
+| Current card | Rock | FIG / VIEW read from | Figure/view | Actual photo in the sample compendium | Eight digits |
+|---|---|---|---|---|---|
+| N | 72415 | C | 02 / A | S73-27577 | 50327577 |
+| P | 76215 | N | 11 / A | S74-20758 | 53520758 |
+| J | 78255 | P | 03 / B | S73-15178 | 46415178 |
+| R | 79175 | J | 01 / B | S75-34268 | 48134268 |
+| C | 74275 | R | 05 / A | S73-16019 | 46116019 |
+
+`A` is the first photo ID in a figure caption; `B` is the second, **in caption order**. The figure 3 caption for 78255 abbreviates its second photo as `178`; expand it to `S73-15178` using the shared prefix. Each eight-digit block is the three-digit bag followed by the five-digit part after the hyphen in the S-series photo identifier.
+
+Lunar Sample Compendium PDF captions:
+
+- 72415, Fig. 2: https://www.lpi.usra.edu/lunar/samples/atlas/compendium/72415.pdf
+- 76215, Fig. 11: https://www.lpi.usra.edu/lunar/samples/atlas/compendium/76215.pdf
+- 78255, Fig. 3(a,b): https://www.lpi.usra.edu/lunar/samples/atlas/compendium/78255.pdf
+- 79175, Fig. 1(a,b): https://www.lpi.usra.edu/lunar/samples/atlas/compendium/79175.pdf
+- 74275, Fig. 5: https://www.lpi.usra.edu/lunar/samples/atlas/compendium/74275.pdf
+
+## 5. Fully reproducible solver
+
+Save the following as **`solve_dead_weight.py`** next to the original `Splice.csv` and run:
+
+```powershell
+py -3 .\solve_dead_weight.py .\Splice.csv
+```
+
+The solver computes reel calibrations and CUT times from all eight original rows, checks the masks against the NASA table, selects the winning cards, rotates the figure references, and produces the flag. The public-source values have been transcribed into named tables inside the program; the script does not need network access.
+
+```python
+#!/usr/bin/env python3
+"""RAITCTF Dead Weight -- reconstruct the edit from Splice.csv.
+
+Apollo 17 report, journal timestamps, bag mentions, sample IDs and
+figure-caption photo IDs were transcribed from public NASA/LPI sources.
+Run with: python solve_dead_weight.py Splice.csv
+"""
+import csv
+import re
+import sys
+from pathlib import Path
+
+MOD = 1_000_000
+RATES = (18, 24, 25, 30, -18, -24, -25, -30)
+
+# NASA Apollo 17 Lunar Surface Journal, exact PILOT utterance timestamps.
+# Card -> (GET (hours:minutes:seconds), physical station)
+PILOTS = {
+    "N": ("143:08:20", "2"),
+    "C": ("145:53:39", "4"),
+    "V": ("146:51:23", "5"),
+    "P": ("165:52:47", "6"),
+    "F": ("167:17:31", "8"),
+    "J": ("167:26:42", "8"),
+    "R": ("168:24:25", "9"),
+    "B": ("168:29:42", "9"),
+}
+
+# Traverse Gravimeter Experiment Final Report, table 11-1, pp. 67-68.
+# Each: (field station, displayed-minus-baseline, signed gravity mGal)
+READINGS = [
+    ("2", +1352, -43.88),
+    ("4",   -75, +2.43),
+    ("5",  +114, -3.70),
+    ("6",  +848, -27.52),
+    ("8",  +710, -23.04),
+    ("8",  +748, -24.28),
+    ("9",   -47, +1.53),
+    ("9",   -29, +0.94),
+]
+
+# Apollo 17 Lunar Surface Journal, CUT timestamps (each bag is spoken
+# on precisely the CUT line, NOT copied from nearby commentary).
+CUT_BAGS = {
+    "N": "503", "C": "461", "V": "467", "P": "535",
+    "F": "564", "J": "464", "R": "481", "B": "482",
+}
+
+# Lunar sample compendium: matching rock from each CUT's description.
+ROCKS = {
+    "N": "72415",  # chips from white clast at Station 2
+    "P": "76215",  # spalled fragment by gnomon at Station 6
+    "J": "78255",  # reunited bottom-of-boulder chips (formerly 78256)
+    "R": "79175",  # frothy glass agglutinate
+    "C": "74275",  # basalt by the Station 4 trench
+}
+
+# Lunar Sample Compendium figure captions; FIG/VIEW is taken from the
+# PREVIOUS card in final order, because printer was one card ahead.
+PHOTO = {
+    ("72415", "02", "A"): "S73-27577",  # fig 2, single photo
+    ("76215", "11", "A"): "S74-20758",  # fig 11, single photo
+    ("78255", "03", "B"): "S73-15178",  # fig 3(a,b), second
+    ("79175", "01", "B"): "S75-34268",  # fig 1, bottom/second
+    ("74275", "05", "A"): "S73-16019",  # fig 5, single photo
+}
+
+
+def get_seconds(get):
+    h, m, s = map(int, get.split(":"))
+    return 3600 * h + 60 * m + s
+
+
+def show_get(t):
+    return f"{t//3600:03d}:{(t//60)%60:02d}:{t%60:02d}"
+
+
+def main(csv_path):
+    with open(csv_path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert {r["card"] for r in rows} == set(PILOTS), "Expected all eight cards"
+
+    reels = {}
+    for reel in sorted(set(r["reel"] for r in rows)):
+        subset = [r for r in rows if r["reel"] == reel]
+        fits = []
+        for rate in RATES:
+            zeros = {
+                (int(r["pilot"]) - rate * get_seconds(PILOTS[r["card"]][0])) % MOD
+                for r in subset
+            }
+            if len(zeros) == 1:
+                fits.append((rate, zeros.pop()))
+        assert len(fits) == 1, f"Ambiguous reel {reel}: {fits}"
+        reels[reel] = fits[0]
+        print(f"Reel {reel}: {fits[0][0]:+d} counts/sec, zero={fits[0][1]:06d}")
+
+    recs = []
+    print("\nCard  CUT GET    Bag  Station  Display diff   Gravity(mGal)")
+    for r in rows:
+        card = r["card"]
+        station = PILOTS[card][1]
+        rate, zero = reels[r["reel"]]
+        pilot_seconds = get_seconds(PILOTS[card][0])
+        matches = [
+            t for t in range(pilot_seconds - 3599, pilot_seconds + 3600)
+            if (zero + rate * t) % MOD == int(r["cut"])
+        ]
+        assert len(matches) == 1, (card, matches)
+        cut_get = show_get(matches[0])
+        bag = CUT_BAGS[card]
+        mask_re = "^" + re.escape(r["difference_mask"]).replace(r"\?", r"\d") + "$"
+        grav_matches = [
+            (d, mg) for sta, d, mg in READINGS
+            if sta == station and re.match(mask_re, ("+" if d >= 0 else "-") + f"{abs(d):04d}")
+        ]
+        assert len(grav_matches) == 1, (card, grav_matches)
+        display_diff, mg = grav_matches[0]
+        print(f"  {card}   {cut_get}   {bag}      {station:>2}      {display_diff:+05d}          {mg:+6.2f}")
+        recs.append(dict(r, station=station, cut_get=cut_get, bag=bag, mg=mg))
+
+    # Resolve duplicates by larger absolute signed gravity.
+    by_station = {}
+    for rec in recs:
+        station = rec["station"]
+        old = by_station.get(station)
+        if old is None or abs(rec["mg"]) > abs(old["mg"]):
+            by_station[station] = rec
+    # V is the 1 kg soil collection, not a rock.
+    keep = [r for r in by_station.values() if r["bag"] != "467"]
+    keep.sort(key=lambda r: r["mg"])
+    assert "".join(r["card"] for r in keep) == "NPJRC"
+
+    print("\nPrint order: N -> P -> J -> R -> C")
+    print("Card  Bag  Rock    Previous FIG/VIEW  NASA Photo   Block")
+    blocks = []
+    for i, r in enumerate(keep):
+        prev = keep[i - 1]
+        fig, view = prev["figure"], prev["view"]
+        rock = ROCKS[r["card"]]
+        photo = PHOTO[(rock, fig, view)]
+        suffix = photo.split("-", 1)[1]
+        assert len(suffix) == 5 and suffix.isdigit()
+        block = r["bag"] + suffix
+        assert len(block) == 8
+        blocks.append(block)
+        print(f"  {r['card']}   {r['bag']}  {rock}        {fig}/{view}         {photo:10} {block}")
+
+    flag = "RAITCTF{" + "_".join(blocks) + "}"
+    assert flag == "RAITCTF{50327577_53520758_46415178_48134268_46116019}"
+    print("\nFLAG:", flag)
+    print("Note: Acceptance must be verified on the RAITCTF platform.")
+
+
+if __name__ == "__main__":
+    infile = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("Splice.csv")
+    main(infile)
+```
+
+### Verification output
+
+```text
+Reel X: +25 counts/sec, zero=056183
+Reel Y: -24 counts/sec, zero=395211
+
+Card  CUT GET    Bag  Station  Display diff   Gravity(mGal)
+  J   167:03:29   464       8      +0748          -24.28
+  C   145:51:10   461       4      -0075           +2.43
+  V   146:47:32   467       5      +0114           -3.70
+  R   168:16:24   481       9      -0047           +1.53
+  P   165:12:03   535       6      +0848          -27.52
+  N   143:30:22   503       2      +1352          -43.88
+  B   168:18:15   482       9      -0029           +0.94
+  F   167:00:24   564       8      +0710          -23.04
+
+Print order: N -> P -> J -> R -> C
+Card  Bag  Rock    Previous FIG/VIEW  NASA Photo   Block
+  N   503  72415        02/A         S73-27577  50327577
+  P   535  76215        11/A         S74-20758  53520758
+  J   464  78255        03/B         S73-15178  46415178
+  R   481  79175        01/B         S75-34268  48134268
+  C   461  74275        05/A         S73-16019  46116019
+
+FLAG: RAITCTF{50327577_53520758_46415178_48134268_46116019}
+Note: Acceptance must be verified on the RAITCTF platform.
+```
+
+## Final flag
+
+```text
+RAITCTF{50327577_53520758_46415178_48134268_46116019}
+```
+
+**Evidence note:** Figure 1 is the sole attached screenshot. The program output shown above is independently reproducible locally from the included files; platform acceptance has not been represented as screenshot evidence.
