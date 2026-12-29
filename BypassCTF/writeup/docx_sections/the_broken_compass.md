@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: The_Broken_Compass.html
 flag: BYPASS_CTF{IT_WAS_TURNING_GRILLE_CIPHER_007}
+full: writeup/The_Broken_Compass.txt
 
 ## Description
 Beyond the quarantine zone, a missing survivor left behind three intercepted transmissions, a shattered stencil, and two compasses that disagree.

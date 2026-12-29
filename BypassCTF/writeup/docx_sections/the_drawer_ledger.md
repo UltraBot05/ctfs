@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: The_Drawer_Ledger.png
 flag: BYPASS_CTF{l457_5p00n_54v3d_c1v1l1z4710n}
+full: writeup/The_Drawer_Ledger_Writeup.txt
 
 ## Description
 Firefly scavengers kept a running joke about the treasures they rescued from abandoned offices. The archive clerk's duplicate-colored filing labels were shuffled during a blackout, and the inventory registers still disagree. With the final supply run approaching, recover the one selection worth saving.

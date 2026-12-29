@@ -4,6 +4,7 @@ points: 100
 author: Jack Sparrow
 file: none
 flag: BYPASS_CTF{F0LL0W_GuYS}
+full: writeup/Free_Bonusssss_Writeup.txt
 
 ## Description
 FOLLOW FOR FLAG !

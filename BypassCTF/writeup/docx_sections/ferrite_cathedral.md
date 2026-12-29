@@ -4,6 +4,8 @@ points: 250
 author: jasuskixd
 file: Ferrite_Cathedral.json
 flag: BYPASS_CTF{ferrite_cathedral_37dce52831380bc71f42511bdab8c12c}
+full: writeup/Ferrite_Cathedral_Writeup.txt
+solver: chall/Cryptography/Ferrite Cathedral/Ferrite_Cathedral_Solver.zip
 
 ## Description
 The handout is one JSON file, `Ferrite_Cathedral.json`, presented as a sealed transcript from a Firefly experiment beneath an abandoned hospital.

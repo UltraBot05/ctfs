@@ -4,6 +4,7 @@ points: 200
 author: devjr
 file: none
 flag: BYPASS_CTF{lum0r4_ea96c0afcb82334372}
+full: writeup/Lumora Marketplace - reproducible.txt
 
 ## Description
 Lumora Marketplace is our shiny new storefront for authentic Indian food, customers, verified sellers, store credit, the works. Security swears it's locked down.

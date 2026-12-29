@@ -4,6 +4,7 @@ points: 250
 author: jasuskixd
 file: The_Last_Witness.zip
 flag: BYPASS_CTF{9a549df95f703b1ba88fcc1f1137edc48697ca629dc99dc12a2ce4c726b2729f}
+full: writeup/teammate/The Last Witness.txt
 
 ## Description
 Twenty years after the outbreak, a recorder recovered from a sealed FEDRA research station still holds its final testimony. Its battered 8051 controller has outlasted its creators. Recover the last surviving record.

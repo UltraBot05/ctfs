@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: Cordyceps_Census.csv
 flag: BYPASS_CTF{cordyceps_census_d2cb6be32e9057854b43abc5ade69799}
+full: writeup/teammate/Cordyceps_Census.txt
 
 ## Description
 A handwritten quarantine register was transcribed shortly before its keeper disappeared. The final entries point to an account that was deliberately buried.

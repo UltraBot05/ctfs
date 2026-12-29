@@ -4,6 +4,8 @@ points: 150
 author: Jack Sparrow
 file: leak.json
 flag: BYPASS_CTF{c0ppersm1th_sees_th3_h4lf_y0u_h1d}
+full: writeup/Half_a_key_Writeup.txt
+solver: chall/Cryptography/Half a key/Half_a_key_Solver.py
 
 ## Description
 A courier's keybox uses RSA-1024 to wrap a radio key. During a supply raid you recovered the public modulus, the public exponent, the wrapped (encrypted) key material, and a damaged copy of the private prime p -- the top bits survived, the bottom bits did not.

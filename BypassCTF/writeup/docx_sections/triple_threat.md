@@ -4,6 +4,7 @@ points: 100
 author: devjr
 file: none
 flag: BYPASS_CTF{thr33_g4m3s_0n3_cr0wn_15df}
+full: writeup/triple_threat.txt
 
 ## Description
 Triple Threat — three arcade machines, one crown. Clear all three games in order (Buggy Racing → Ravi Follows → Rhythm Master) and the full flag assembles itself on the final win.

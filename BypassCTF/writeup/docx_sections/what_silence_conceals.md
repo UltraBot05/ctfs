@@ -4,6 +4,7 @@ points: 100
 author: 4N5H-007
 file: What_Silence_Conceals.zip
 flag: BYPASS_CTF{Bruce_Culbreath_2024_USA}
+full: writeup/What Silence Conceals.txt
 
 ## Description
 Silent streets where shadows remain,

@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: Firefly_Infected_Trials.json
 flag: BYPASS_CTF{7h3_1mp05518l3_m4ch1n3_dr34m3d}
+full: writeup/Firefly_Infected_Trials_Writeup.txt
 
 ## Description
 Beneath the abandoned Firefly hospital, researchers left a notebook documenting a succession of experiments involving an unfamiliar device. Some observations describe its internal behavior, while others record incomplete results from earlier trials. The notebook appears to follow a deliberate progression, with the outcome of one experiment necessary to understand another. Its final pages may reveal what the researchers discovered.

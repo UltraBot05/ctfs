@@ -4,6 +4,7 @@ points: 250
 author: 4N5H-007
 file: somewhere.png
 flag: BYPASS_CTF{John_&_Mary}
+full: writeup/echoes_of_the_old_world.md
 
 ## Description
 Some places survive the end of the world. Their names rarely do.

@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: firefly-archive.zip
 flag: BYPASS_CTF{second_order_descent_7497eb5d25611640406119fd7a02f154}
+full: writeup/teammate/Firefly_Archive.txt
 
 ## Description
 Deep inside an abandoned FEDRA research facility, the Fireflies discovered two encrypted archives documenting the same Cordyceps mutation. Something changed between the recordings. Hidden within their disagreement lies the last surviving secret.

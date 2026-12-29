@@ -4,6 +4,7 @@ points: 100
 author: 4N5H-007
 file: The_Breath_We_Lost.zip
 flag: BYPASS_CTF{endure_and_survive}
+full: writeup/The_Breath_We_Lost.md
 
 ## Description
 The quarantine ward was abandoned before its final patients could be evacuated. Four radiographs remained in the archive, alongside an unfamiliar transmission.

@@ -4,6 +4,8 @@ points: 150
 author: jasuskixd
 file: Seattle_Subway_Echo.wav
 flag: BYPASS_CTF{7h3_w4ll5_wh15p3r_84ck}
+full: writeup/Seattle_Subway_Echo_Writeup_Full.txt
+solver: writeup/Seattle Subway Echo
 
 ## Description
 Beneath the ruined streets of Seattle, a recording device captured overlapping sounds from a deserted subway passage. The tunnel carried each sound along several paths, leaving echoes that obscure the sources of the original transmission. A few isolated sounds were recorded before the interference began. The message itself remains buried in the recording, waiting for someone to recover its original form.

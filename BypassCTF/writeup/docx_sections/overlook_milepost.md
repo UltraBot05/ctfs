@@ -4,6 +4,8 @@ points: 100
 author: jasuskixd
 file: Overlook Milepost.zip
 flag: BYPASS_CTF{7h3_r04d_83nd5_70w4rd_h0m3}
+full: writeup/Overlook_Milepost_Writeup.txt
+solver: chall/OSINT/Overlook Milepost/Overlook_Milepost_Solver.py
 
 ## Description
 A Jackson scout found a marked trail map inside a lookout station beyond the highway. The patrol report contains measurements made from several landmarks, but some readings conflict with one another. The map may still reveal where the missing scouts stopped and what they recovered at those locations.

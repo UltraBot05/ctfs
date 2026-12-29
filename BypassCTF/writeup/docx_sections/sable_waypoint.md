@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: Sable_Waypoint.png
 flag: BYPASS_CTF{sable_waypoint_8b7d50e9025cd3bed12be7d41c92d9e6}
+full: writeup/Sable_Waypoint_Writeup.txt
+solver: writeup/sable_waypoint_solvers
 
 ## Description
 A Firefly lookout vanished while mapping the ruins beyond Jackson. A salvaged survey is the only record of the route she took.

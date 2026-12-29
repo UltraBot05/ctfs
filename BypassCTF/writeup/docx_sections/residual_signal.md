@@ -4,6 +4,7 @@ points: 250
 author: devjr
 file: none
 flag: BYPASS_CTF{DUSK_F4LLS_TW1CE}
+full: writeup/Residual_Signal_Writeup.txt
 
 ## Description
 Scroll UP/DOWN

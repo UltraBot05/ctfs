@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: Feral_Circuit.vcd
 flag: BYPASS_CTF{feral_circuit_73fbfc602356d5cc79253748c5511ec1}
+full: writeup/Feral_Circuit_Writeup.txt
 
 ## Description
 A salvaged electronic recorder captured the final moments of an underground laboratory. Its last activity remains unexplained.

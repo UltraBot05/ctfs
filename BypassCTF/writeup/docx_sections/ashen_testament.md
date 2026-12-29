@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: Ashen_Testament.img
 flag: BYPASS_CTF{ashen_testament_f2bb92ca22d2d6683f745cf3da6b7e86}
+full: writeup/Ashen Testament - reproducible recovery.txt
+solver: chall/Forensics/Ashen Testament/ashen_solver.py
 
 ## Description
 The last surviving storage volume from a burned FEDRA records office has been pulled from the rubble. Its final account was never filed.

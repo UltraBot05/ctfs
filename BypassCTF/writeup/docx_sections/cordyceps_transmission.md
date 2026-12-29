@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: Cordyceps_Transmission.dat
 flag: BYPASS_CTF{4_wh15p3r_5urv1v3d_7h3_5p0r35}
+full: writeup/Cordyceps_Transmission_Writeup.txt
 
 ## Description
 A terminal recovered from an abandoned Cordyceps research site contains fragments of a Firefly dispatch that never reached its destination. The communication channel suffered repeated failures, leaving damaged symbols and incomplete records throughout the transmission. The sender anticipated some of these failures and built protective measures into the dispatch. Enough of the original information may still survive to recover the report.

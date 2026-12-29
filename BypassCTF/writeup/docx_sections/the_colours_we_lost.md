@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: The_Colours_We_Lost.png
 flag: BYPASS_CTF{18.607,73.875}
+full: writeup/The_Colours_We_Lost_writeup.txt
 
 ## Description
 Twenty years after the outbreak, a photograph was recovered from an abandoned survivor hideout.

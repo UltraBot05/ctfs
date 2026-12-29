@@ -4,6 +4,8 @@ points: 150
 author: jasuskixd
 file: Boston_Ash_Archive.sqlite
 flag: BYPASS_CTF{c1nd3r5_c4nn07_8ury_7ru7h}
+full: writeup/boston_solver/METHOD.md
+solver: writeup/boston_solver
 
 ## Description
 A fire destroyed a FEDRA administrative wing in Boston, leaving behind a storage archive that appeared beyond recovery. Its remaining data contains damaged fragments, competing revisions and references to records that no longer seem to exist. Someone preserved a final account of the incident before the building burned, and the surviving pieces may be enough to reconstruct that account.
@@ -12,7 +14,9 @@ Flag format: BYPASS_CTF{...}
 
 ## Solution
 ### Overview
-The SQLite file is a box inside a box. Each layer's instructions sit in a text row of one of its tables. A RAID rebuild gives a second database, a journal replay gives a third, 32 small puzzles give a token, and the token decrypts a sealed evidence database. That database holds a `DISPATCH-...` key and 20 encrypted batches, each keyed by the answers of the one before. Some clues are deliberate decoys, so we took what most clues agreed on and confirmed it with a hash or CRC. The batch solver is `writeup/boston_solver/run.py` (36 solvers, resumes from `cache/`), with the method in `METHOD.md`. It starts from `evidence.sqlite`, so steps 1 to 4 must produce that file first; the script for those steps is not in the repo.
+The SQLite file is a box inside a box. Each layer's instructions sit in a text row of one of its tables. A RAID rebuild gives a second database, a journal replay gives a third, 32 small puzzles give a token, and the token decrypts a sealed evidence database. That database holds a `DISPATCH-...` key and 20 encrypted batches, each keyed by the answers of the one before. Some clues are deliberate decoys, so we took what most clues agreed on and confirmed it with a hash or CRC.
+
+Run it with `python solve.py Boston_Ash_Archive.sqlite` from `writeup/boston_solver/`. It needs z3-solver and takes about 3 minutes. `layer1.py` is step 1, `layer2.py` is step 2 and `run.py` has the 36 puzzle solvers for step 5. The one part it does not recompute is step 3: we no longer have the script for those 32 puzzles, so it uses the recorded token, and the SHA-256 stored in the file confirms it is right.
 
 ### 1. Rebuild the burnt disk
 Instructions are in table `volume`. The `field_probe` rows give each station's evaluation point in GF(256) with polynomial 0x11b, `address_probe` gives the line tag `a*stripe + b mod 65521`, and `bus_probe` gives the byte shuffle and XOR mask. We dropped sectors with bad CRCs, unscrambled the rest and rebuilt each stripe from any 8 stations with a Vandermonde solve, keeping the version whose SHA-256 matched. All 234 stripes rebuilt; joined and inflated, they form the second database.

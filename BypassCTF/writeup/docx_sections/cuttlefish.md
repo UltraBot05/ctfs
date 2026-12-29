@@ -4,6 +4,7 @@ points: 100
 author: devjr
 file: cuttlefish-handout.tar.gz
 flag: BYPASS_CTF{ink_vm_r4w_curs0r_oob_st4ck_r0p_f93cff54}
+full: writeup/Cuttlefish.txt
 
 ## Description
 A small virtual machine runs whatever program you feed it. There is no shell to pop here, read the flag out of /flag.txt on the server.

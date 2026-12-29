@@ -4,6 +4,7 @@ points: 100
 author: 4N5H-007
 file: The_Last_Exposure.zip
 flag: BYPASS_CTF{th3_c4m3r4_n3v3r_bl1nk3d}
+full: writeup/The_Last_Exposure.txt
 
 ## Description
 Long after the infected breached the quarantine zone, Camera 07 was still recording.

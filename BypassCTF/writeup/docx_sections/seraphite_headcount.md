@@ -4,6 +4,7 @@ points: 100
 author: jasuskixd
 file: Seraphite_Headcount.csv
 flag: BYPASS_CTF{n0_0n3_15_ju57_4_num83r}
+full: writeup/Seraphite_Headcount_Writeup.txt
 
 ## Description
 A fragmented Seraphite settlement register lists its residents in unusual arrangements. The missing names and positions were recorded indirectly through witness observations and comparisons between groups. Each surviving entry captures only part of the truth, but the full record might still be recovered from the combined evidence.

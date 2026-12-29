@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: surveillance_frame_09.png
 flag: BYPASS_CTF{7_eleven}
+full: writeup/The_Forgotten_Supply_Cache_Writeup.txt
 
 ## Description
 Before the city fell, a group of survivors marked a supply cache hidden inside a storefront.

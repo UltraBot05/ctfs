@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: The_Silence_of_Fireflies.zip
 flag: BYPASS_CTF{YOU_CAN_TRUST_SPECTRO}
+full: writeup/The_Silence_of_Fireflies.txt
 
 ## Description
 September 26, 2033 — Pittsburgh Quarantine Zone

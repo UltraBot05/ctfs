@@ -4,6 +4,7 @@ points:
 author:
 file: the-machine
 flag: BYPASS_CTF{the_machine_that_never_ran_remembers_who_moved_first}
+full: writeup/Writeups_3/Writeups/the_machine_that_never_ran.txt
 
 ## Description
 The handout was a single 64-bit Linux executable, `the-machine`, that shows a starting tray and asks for the tray after 7 turns.

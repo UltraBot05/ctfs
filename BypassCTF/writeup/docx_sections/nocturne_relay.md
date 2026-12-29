@@ -4,6 +4,7 @@ points: 250
 author: jasuskixd
 file: Nocturne_Relay.wav
 flag: BYPASS_CTF{nocturne_relay_155faf4e66694bf62f8d6094d2c275e6}
+full: writeup/teammate/Nocturne_Relay.txt
 
 ## Description
 An abandoned radio station breaks years of silence. Its final transmission carries a message from someone long presumed dead.

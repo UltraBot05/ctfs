@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: none
 flag: BYPASS_CTF{e2621e83763cad62ce2ae36f6c51}
+full: writeup/The Last Retry.txt
 
 ## Description
 Clear 24 rounds of hand gestures in 88 seconds. One wrong move and it is back to day one. Your webcam is the controller - allow camera access and keep your nerve.

@@ -4,6 +4,7 @@ points: 150
 author: devjr
 file: palimpsest.zip
 flag: BYPASS_CTF{the_quill_remembers_which_way_it_last_turned}
+full: writeup/palimpsest_writeup.txt
 
 ## Description
 An old field cipher machine turned up in an archive, together with a stack of its traffic. The wiring diagram survived in full — but the page of the manual that described how the wheels advance between keypresses is gone. Reconstruct the missing mechanism from the surviving traffic, decrypt the final message, and recover the key.

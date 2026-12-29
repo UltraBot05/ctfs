@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: Hollow_Automaton.cvm
 flag: BYPASS_CTF{hollow_automaton_02be89f94ee7acaa85671ca7c3b50e9f}
+full: writeup/teammate/Hollow_Automaton.txt
 
 ## Description
 An abandoned FEDRA controller still holds the remnants of its final operation. Its operator disappeared before the system could be shut down.

@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: The_Shifting_Transmission.avi
 flag: BYPASS_CTF{ashes_remember_every_footstep_through_the_snow}
+full: writeup/The_Shifting_Transmission_writeup.txt
 
 ## Description
 After the outbreak, the relay operators abandoned their last communication station.

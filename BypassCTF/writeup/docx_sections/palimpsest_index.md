@@ -4,6 +4,7 @@ points: 250
 author: jasuskixd
 file: Palimpsest_Index.img
 flag: BYPASS_CTF{palimpsest_index_3728eedc6adafdd0ff6359cb547e105e}
+full: writeup/teammate/Palimpsest_Index.txt
 
 ## Description
 A recovered FEDRA archive holds the last surviving account of a quarantine zone's mysterious collapse.

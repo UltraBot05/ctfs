@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: Winter_Protocol.txt
 flag: BYPASS_CTF{winter_protocol_ab5a310c75cfd31b3c68c296e79018fb}
+full: writeup/Winter_Protocol_Writeup.txt
+solver: chall/Miscellaneous/Winter Protocol/winter_protocol_solver.py
 
 ## Description
 An isolated settlement prepared a last evacuation plan before a brutal winter. Only a fragmented computational register survived.

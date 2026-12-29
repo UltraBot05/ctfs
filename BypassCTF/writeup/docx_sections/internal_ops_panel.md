@@ -4,6 +4,7 @@ points: 250
 author: devjr
 file: none
 flag: BYPASS{a467b86e5e3d1704f2da33c8cf45f2ef}
+full: writeup/Internal_Ops_Panel.txt
 
 ## Description
 A small internal tool some ops teams use to trigger automated jobs from a web form, instead of SSHing in by hand.

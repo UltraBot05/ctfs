@@ -4,6 +4,7 @@ points: 150
 author: Jack Sparrow
 file: handout (1).zip
 flag: BYPASS_CTF{B4UD_R4T3_1S_NOT_G1V3N}
+full: writeup/Dead_Air.txt
 
 ## Description
 A dead drop radio was left recording on a rooftop antenna for one night. What came through was not voice. Someone -- or something -- was clocking out bits on a wire, in bursts, with long silences between them, the way a courier taps a line when they are not sure who else is listening.

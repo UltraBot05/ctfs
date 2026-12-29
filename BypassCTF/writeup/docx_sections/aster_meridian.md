@@ -4,6 +4,8 @@ points: 250
 author: jasuskixd
 file: Aster Meridian.zip
 flag: BYPASS_CTF{aster_meridian_4736c9080580fed527069271c3a36b3f}
+full: writeup/Aster_Meridian_Writeup.md
+solver: writeup/Aster_Meridian_Solution_Bundle.zip
 
 ## Description
 A Firefly surveyor vanished outside the quarantine zone. A weathered map is the only surviving record of her final journey.

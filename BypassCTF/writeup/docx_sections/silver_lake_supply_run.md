@@ -4,6 +4,8 @@ points:
 author:
 file: Silver_Lake_Supply_Run.txt
 flag: BYPASS_CTF{0n3_m0r3_m1l3_83f0r3_d4wn}
+full: writeup/Silver_Lake_Supply_Run_Writeup.txt
+solver: writeup/silver_lake_solvers
 
 ## Description
 The handout is a single JSON file, Silver_Lake_Supply_Run.txt, holding one plaintext puzzle, 43 encrypted dockets and a sealed archive.

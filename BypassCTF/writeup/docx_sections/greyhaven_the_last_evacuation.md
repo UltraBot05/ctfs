@@ -4,6 +4,7 @@ points: 150
 author: 4N5H-007
 file: Greyhaven_The_Last_Evacuation.zip
 flag: BYPASS_CTF{RUN-19B7067568_ACK-59B72360AA_AK-6D62D1450D_CL-0B39B69950}
+full: writeup/teammate/Greyhaven_The_Last_Evacuation.txt
 
 ## Description
 The quarantine zone of Greyhaven fell silent on September 17, 2034.

@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: Last_Light_Dispatch.pcap
 flag: BYPASS_CTF{last_light_dispatch_bc8fe783552f2afacf5b184c5fdb749d}
+full: writeup/Last_Light_Dispatch_Writeup.txt
+solver: chall/Forensics/Last Light Dispatch/last_light_dispatch_solver.py
 
 ## Description
 The final exchange between two quarantine-zone relay stations was recovered from a damaged field recorder. Neither station answered again.

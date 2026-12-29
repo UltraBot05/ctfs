@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: none
 flag: BYPASS_CTF{aab9812637086383aa7f5dd8c363443a}
+full: writeup/Hidden_Dungeon_Writeup.txt
+solver: writeup/Hidden Dungeon
 
 ## Description
 A faded Firefly transmission speaks of a dungeon hidden somewhere beyond the quarantine zone. The signal is gone, the coordinates lost. Recover its location before the trail goes cold.

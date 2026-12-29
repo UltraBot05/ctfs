@@ -4,6 +4,8 @@ points: 100
 author: jasuskixd
 file: The_Reservoir_Crossing.txt
 flag: BYPASS_CTF{c4rry_7h3_w319h7_70937h3r}
+full: writeup/The_Reservoir_Crossing_Writeup.txt
+solver: chall/Miscellaneous/The Reservoir Crossing/The_Reservoir_Crossing_Solver.py
 
 ## Description
 A small group of survivors attempted to cross a flooded reservoir with a limited supply of food and fuel. Their route register contains several plans, measurements and conflicting schedules. Determine which plans could actually have worked, and the register may reveal why the group never reached its destination.

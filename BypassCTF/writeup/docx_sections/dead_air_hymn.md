@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: Dead_Air_Hymn.wav
 flag: BYPASS_CTF{dead_air_hymn_1d946854842a069aa56e4dec90da72fb}
+full: writeup/teammate/Dead_Air_Hymn.txt
 
 ## Description
 A damaged radio in an abandoned safehouse plays a final transmission from the night the evacuation failed.

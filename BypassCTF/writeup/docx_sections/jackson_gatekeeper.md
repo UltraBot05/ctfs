@@ -4,6 +4,7 @@ points: 100
 author: jasuskixd
 file: Jackson_Gatekeeper.bin
 flag: BYPASS_CTF{7h3_l47ch_k3p7_175_pr0m153}
+full: writeup/Jackson_Gatekeeper_Writeup.txt
 
 ## Description
 The control unit from Jackson's old gate has stopped responding to its operators. Its surviving diagnostics include examples of the controller interpreting unfamiliar instructions. Tommy believes the device stored more than the usual entry and exit records; restoring its intended program behavior may reveal what it remembered.

@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: The_Brick_Tax.png
 flag: BYPASS_CTF{0n3_p3bbl3_07h3r_w4y_70_v1c70ry}
+full: writeup/teammate/The Brick Tax.txt
 
 ## Description
 A battered Firefly meme survived two faulty print passes in an abandoned supply depot. Only two registration marks survived the transfer. The group insists a single brick can solve every problem, but this copy preserves a meticulous wall survey.

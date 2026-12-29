@@ -4,6 +4,7 @@ points: 150
 author: Jack Sparrow
 file: butterflyy.zip
 flag: BYPASS_CTF{YOu_GOt_FlaG}
+full: writeup/teammate/Butter+Flyyy.txt
 
 ## Description
 The cities went quiet long ago, but the birds never left.

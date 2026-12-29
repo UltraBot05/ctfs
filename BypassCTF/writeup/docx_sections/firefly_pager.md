@@ -4,6 +4,7 @@ points: 150
 author: Jack Sparrow
 file: handout.zip
 flag: BYPASS_CTF{F0LLOW_THE_C4LL_GR4PH}
+full: writeup/Firefly_Pager.txt
 
 ## Description
 A courier's pager was pulled off a body at a checkpoint. Its firmware still boots, still "transmits", and the Fireflies clearly trusted it with something. One routine inside produces the device's one-time code. Another routine, sitting right next to it and just as polished, produces nothing that is ever sent anywhere -- but it looks exactly like the real thing if you stop reading too early.

@@ -4,6 +4,8 @@ points: 200
 author: Jack Sparrow
 file: beacon.json
 flag: BYPASS_CTF{sm00th_ord3rs_sp1ll_th3_wh0le_s3cr3t}
+full: writeup/Number_Station_Writeup.txt
+solver: chall/Cryptography/number station/number_station_solver.py
 
 ## Description
 An old transmitter still broadcasts on a dead frequency. Every cycle it repeats the same three numbers and a burst of static: a modulus, a generator, and a public value from a Diffie-Hellman exchange nobody ever finished. Whoever set up that beacon never rotated the modulus. Whoever picked it never checked what it was made of.

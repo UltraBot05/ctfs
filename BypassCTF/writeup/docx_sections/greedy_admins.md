@@ -4,6 +4,7 @@ points: 150
 author: Jack Sparrow
 file: Greedy Admins.zip
 flag: BYPASS_CTF{make.me.richh@fam}
+full: writeup/teammate/greedy_admins.txt
 
 ## Description
 Everything at the last checkpoint has a price, and the traders swear the admins are the ones who keep the till.

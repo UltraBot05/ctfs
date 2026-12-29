@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: Jackson's Lost Patrol.zip
 flag: BYPASS_CTF{7h3_5n0w_k3p7_0ur_53cr37}
+solver: writeup/Jacksons_Lost_Patrol_Solution_Bundle.zip
 
 ## Description
 A Jackson patrol disappeared while searching the abandoned highway, and the settlement has received no word since. Ellie recovered a folded survey map and a collection of uncertain sightings from their last shelter. The landmarks are familiar, but the observations do not align with the map as expected. Somewhere in those scattered records lies the route they actually followed.

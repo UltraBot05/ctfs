@@ -4,6 +4,8 @@ points: 200
 author: jasuskixd
 file: when_the_network_went_dark.zip
 flag: BYPASS{the_infection_outlived_the_network_bb44fd920c4bb893a5893dbd70065310}
+full: writeup/When_the_Network_Went_Dark_Writeup.txt
+solver: chall/Cryptography/When the Network Went Dark/When_the_Network_Went_Dark_Solver.py
 
 ## Description
 Decades after the outbreak, an abandoned FEDRA relay network continues to transmit fragmented recordings. The operators are long gone, but something within the corrupted signals has survived.

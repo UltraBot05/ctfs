@@ -4,6 +4,7 @@ points: 100
 author: devjr
 file: none
 flag: BYPASS_CTF{1d0r_pl4y3r_l0ck3r_1d_sw4p}
+full: writeup/build-games.md
 
 ## Description
 Build Games is our brand-new browser arcade, sign in, climb the leaderboard, and play.

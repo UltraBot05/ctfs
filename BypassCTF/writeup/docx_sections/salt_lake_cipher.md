@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: Salt_Lake_Cipher.json
 flag: BYPASS_CTF{7h3_7ru7h_5urv1v35_7h3_f1r3}
+full: writeup/Salt_Lake_Cipher_Writeup.txt
 
 ## Description
 In the final days of the Firefly hospital, a researcher concealed a confidential report inside an unusual laboratory notebook. The surviving pages contain mathematical observations that appear unrelated, yet each experiment was part of a deliberate sequence. The researcher never wrote the report openly, and the only way to uncover its contents is to understand the experiments they left behind.

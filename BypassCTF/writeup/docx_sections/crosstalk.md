@@ -4,6 +4,7 @@ points: 200
 author: devjr
 file: capture.pcap, dump.bin
 flag: BYPASS_CTF{dns_txid_br34dcrumb_n0_s1gn4tur3_cr0ss_4rt1f4ct}
+full: writeup/crosstalk_writeup.txt
 
 ## Description
 An endpoint was beaconing out while an encrypted blob sat on disk. We captured the traffic and grabbed the blob. Work out what actually left the network — that traffic carries a 16-byte key — then open the blob with it.

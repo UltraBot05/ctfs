@@ -216,7 +216,7 @@ def handout_url(s):
 def parse(path):
     text = path.read_text(encoding="utf-8")
     title = re.search(r"^# (.+)$", text, re.M).group(1).strip()
-    meta = dict(re.findall(r"^(category|points|author|file|flag):[ \t]*(.*)$", text, re.M))
+    meta = dict(re.findall(r"^(category|points|author|file|flag|full|solver):[ \t]*(.*)$", text, re.M))
     desc = re.search(r"^## Description\s*$(.*?)^## Solution\s*$", text, re.M | re.S)
     sol = re.search(r"^## Solution\s*$(.*)", text, re.M | re.S)
     return {"title": title, **{k: v.strip() for k, v in meta.items()},
@@ -295,6 +295,10 @@ for s in secs:
         p2 = para(files_, size=9, after=2); p2.runs[0].font.color.rgb = GREY
     else:
         r = p.add_run("none (live service)"); r.font.size = Pt(11); r.bold = False
+    for key, name in (("full", "Full write-up: "), ("solver", "Solver: ")):
+        if s.get(key):
+            kind = "tree" if (HERE.parent.parent / s[key]).is_dir() else "blob"
+            hyperlink(label(name, before=4), f"{REPO}/{kind}/main/BypassCTF/{quote(s[key])}", "Here", size=14)
     label("Solution:")
     body(s["sol"])
     label("Result", before=12)

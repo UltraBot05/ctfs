@@ -4,6 +4,7 @@ points: 100
 author: jasuskixd
 file: Emergency_Interlock.vcd
 flag: BYPASS_CTF{0n3_m0r3_h34r78347}
+full: writeup/Emergency_Interlock_Writeup.txt
 
 ## Description
 A portable recorder found in the hospital basement captured the final activity of a safety interlock. The electrical lines were rewired after a fault, and some of the readings are incomplete. Patterns in the observed signals suggest the circuit was trying to preserve a message before it failed.

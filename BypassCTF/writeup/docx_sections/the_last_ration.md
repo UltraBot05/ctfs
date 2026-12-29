@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: the_last_ration.zip
 flag: BYPASS{the_last_ration_off_western_avenue_8d168f7023313690cb5ae2066e48d87c}
+solver: writeup/last_ration_solver
 
 ## Description
 Salt Lake's quarantine zone has fallen silent. Three dispatchers left behind conflicting ration records, and the final shipment never arrived. Hidden among their discrepancies lies the last surviving transmission.
@@ -47,7 +48,7 @@ We wanted small values (bytes in 0..255 and errors below 2^cut) that satisfy man
 ### 5. Decrypt
 We rebuilt the key from the 64 shared words in A's alias order, checked the HMAC seal, and XORed the dispatch with the SHAKE-256 stream.
 
-Solver: our teammate's `solve.py`, described in `writeup/teammate/the_last_ration.txt`. The script itself is not in our repo copy. It needs `fpylll` and `cysignals` on Linux or WSL, runs for 5 to 15 minutes, and resumes from `state.pkl` if stopped.
+Solver: `python3 solve.py quarantine_receipts.json` from `writeup/last_ration_solver/`. It needs `fpylll`, so use Linux or WSL. It prints one line per equation and finishes in several minutes.
 
 ### Traps
 - Working on one dispatcher at a time fails, because its receipts leak fewer bits than it has unknowns.

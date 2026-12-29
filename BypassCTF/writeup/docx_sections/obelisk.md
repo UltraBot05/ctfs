@@ -4,6 +4,7 @@ points: 100
 author: devjr
 file: obelisk-handout.tar.gz
 flag: BYPASS_CTF{0b3l1sk_c00k13_typ3_c0nfus10n_4bf63c49}
+full: writeup/Obelisk.txt
 
 ## Description
 It executes the program you send it, one instruction at a time. The flag is at /flag.txt on the server.

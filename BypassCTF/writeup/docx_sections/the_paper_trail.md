@@ -4,6 +4,7 @@ points: 250
 author: devjr
 file: none
 flag: bypass{f5b39799929fb13f268d5c13}
+full: writeup/Paper_Trail_Writeup.txt
 
 ## Description
 Vantage Markets is a small paper-trading demo, sign up, buy and sell. Everything you can do in the UI, you can also do with a slightly different request.

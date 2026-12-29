@@ -4,6 +4,7 @@ points: 101
 author: jasuskixd
 file: none
 flag: BYPASS_CTF{sanity_445ef0019fdabf189bbf7632e6b12dd1865ec9ed290fdd37}
+full: writeup/teammate/BYPASS CTF Sanity Check writeup.txt
 
 ## Description
 SANITY is supposed to be easy ig? is it really xD

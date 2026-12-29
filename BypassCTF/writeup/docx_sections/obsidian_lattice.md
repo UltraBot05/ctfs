@@ -4,6 +4,7 @@ points: 200
 author: jasuskixd
 file: Obsidian_Lattice.json
 flag: BYPASS_CTF{obsidian_lattice_585116ffe1087faf5185db9c00b2f23a}
+full: writeup/Obsidian Lattice.txt
 
 ## Description
 The Fireflies concealed the results of a failed expedition in the records of an isolated research facility. Years later, the archive has resurfaced.

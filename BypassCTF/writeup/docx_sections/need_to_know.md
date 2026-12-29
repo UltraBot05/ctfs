@@ -4,6 +4,7 @@ points: 250
 author: devjr
 file: none
 flag: bypass{f1c7d2bb1aa2a930fc7bf031}
+full: writeup/Need_To_Know_Writeup.txt
 
 ## Description
 A regional ops dashboard that a few teams use to keep tabs on fleet status day to day. The page itself is tidy, a couple of stat tiles, nothing more. But browsers these days are handed a lot more than what actually gets drawn on screen, and not everyone who built this remembered that.

@@ -4,6 +4,8 @@ points: 200
 author: devjr
 file: cipher.py, output.txt
 flag: BYPASS_CTF{4ff1n3_c1ph3r_f4k3_sb0x_l1n34r_br34k_129_qu3r13s}
+full: writeup/vantage_writeup.txt
+solver: chall/Cryptography/Vantage/vantage_solve.py
 
 ## Description
 VANTAGE is our new in-house 128-bit block cipher: an 8-bit S-box for confusion, a GF(2^8) MDS diffusion layer, and a 10-round key schedule. We intercepted a single message; its 16-byte ASCII header ("vantage-markets:") is public. Recover the rest. Files: cipher.py (the spec) and output.txt (nonce + ciphertext).

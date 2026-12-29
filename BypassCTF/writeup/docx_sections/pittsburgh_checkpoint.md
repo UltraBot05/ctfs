@@ -4,6 +4,8 @@ points: 150
 author: jasuskixd
 file: Pittsburgh_Checkpoint.cvm
 flag: BYPASS_CTF{7h3_8r0k3n_9473_r3m3m83r5}
+full: writeup/Pittsburgh_Checkpoint_Writeup_Full.txt
+solver: writeup/Pittsburgh Checkpoint
 
 ## Description
 Inside a deserted Pittsburgh checkpoint, an old FEDRA controller survived long after its operators disappeared. Its memory contains unfamiliar instructions, diagnostic traces and several recorded program states. The controller seems to have been used for something beyond ordinary checkpoint operations. Its final output may still be recoverable if the behavior of the machine can be reconstructed from the surviving records.

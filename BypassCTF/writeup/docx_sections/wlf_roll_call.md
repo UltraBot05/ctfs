@@ -4,6 +4,7 @@ points: 150
 author:
 file: WLF_Roll_Call.csv
 flag: BYPASS_CTF{3v3ry_m1551n9_f4c3_m4773r3d}
+full: writeup/Writeups_3/Writeups/WLF_Roll_Call.txt
 
 ## Description
 The handout was a single CSV file, `WLF_Roll_Call.csv`, holding a chain of encrypted puzzle pages and archive rows.

@@ -4,6 +4,8 @@ points: 150
 author: Jack Sparrow
 file: transmissions.json
 flag: BYPASS_CTF{053407e2800721e405e47803e978b8a6}
+full: writeup/Forbidden_Signal_Writeup.txt
+solver: writeup/Forbidden Signal
 
 ## Description
 The checkpoint's radio authenticator signs every patrol log with AES-GCM so nobody can fake an "all clear". Whoever built it was in a hurry: every transmission from this post uses the exact same nonce.

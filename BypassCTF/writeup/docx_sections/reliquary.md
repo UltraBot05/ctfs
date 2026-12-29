@@ -4,6 +4,7 @@ points: 150
 author: devjr
 file: reliquary.tar.gz
 flag: BYPASS_CTF{sl4b_uaf_d3r1v3d_l34ks_orw_345b817a}
+full: writeup/Reliquary-writeup.txt
 
 ## Description
 An old reliquary service still runs, cataloguing its relics long after the keepers abandoned it. One relic was never meant to leave the vault, retrieve it.

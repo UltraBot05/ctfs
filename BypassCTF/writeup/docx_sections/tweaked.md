@@ -4,6 +4,8 @@ points: 200
 author: devjr
 file: tweaked
 flag: BYPASS_CTF{tw34k3d_sb0x_n0t_4es_tr4c3_m3_1f_u_c4n}
+full: writeup/tweaked_writeup.txt
+solver: chall/Reverse Engineering/tweaked/solve.py
 
 ## Description
 A cracked licensing server left one binary behind. It validates keys with what the vendor swears is industry-standard crypto — symbols and all. One binary, one flag: recover the key it actually accepts. Don't trust everything you see.

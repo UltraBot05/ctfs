@@ -4,6 +4,7 @@ points: 250
 author: Jack Sparrow
 file: you_cant_find.png
 flag: BYPASS_CTF{Dighe_08012024}
+full: writeup/Left_Behind_writeup.txt
 
 ## Description
 You are standing on the wrong road. The name on that board is a doorway, not a destination, and the door is shut. But doors open for those who know which last letter to change.

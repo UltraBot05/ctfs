@@ -4,6 +4,7 @@ points: 100
 author: jasuskixd
 file: WLF_Courier_Intercept.pcap
 flag: BYPASS_CTF{7h3_3mp7y_ch4nn3l_r3m41n5}
+full: writeup/teammate/WLF Courier Intercept.txt
 
 ## Description
 A field unit near a Seattle roadblock recorded fragments of a WLF courier's last communication. Several copies of the transmissions survived, including messages from earlier sessions and material that arrived out of sequence. Follow the genuine exchange until the courier's concealed dispatch can be reconstructed.

@@ -4,6 +4,7 @@ points: 250
 author: jasuskixd
 file: none
 flag: BYPASS_CTF{l00k_f0r_th3_l1ght_2681223f8e107bd48991f56509b8737dd3a61ca27262cf5e}
+full: writeup/dead_air_2.txt
 
 ## Description
 Twenty years after the Cordyceps outbreak, a long-abandoned FEDRA evacuation terminal mysteriously comes back online.

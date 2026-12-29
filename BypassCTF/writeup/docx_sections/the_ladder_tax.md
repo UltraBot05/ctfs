@@ -4,6 +4,7 @@ points: 150
 author: jasuskixd
 file: The_Ladder_Tax.png
 flag: BYPASS_CTF{gr4v17y_h45_n0_jur15d1c710n}
+solver: writeup/Writeups_3/Writeups/Ladder_Tax_Solved.zip
 
 ## Description
 Two exhausted survivors documented the least glamorous part of crossing a ruined city. A Firefly survey team kept the same image as a stack of faulty exposures, with a final route somewhere in the recording.

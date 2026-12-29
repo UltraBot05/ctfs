@@ -4,6 +4,8 @@ points: 150
 author: jasuskixd
 file: Firefly_Radio_Silence.wav
 flag: BYPASS_CTF{7h3_57471c_l34rn3d_70_51n9}
+full: writeup/Firefly_Radio_Silence_Writeup.txt
+solver: writeup/firefly_wip
 
 ## Description
 A radio recovered from an abandoned Firefly shelter still repeats a series of unfamiliar bursts. At first, the recording sounds like nothing more than interference and static, but someone carefully arranged the transmissions before leaving. Several brief signals recur throughout the recording, suggesting that the damaged audio preserves more of the original message than its appearance would suggest.
