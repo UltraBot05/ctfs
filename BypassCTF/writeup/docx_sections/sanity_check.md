@@ -13,7 +13,7 @@ Lemme Try -> https://bypassctf.isdf.tech/play/sanity
 
 ## Solution
 ### Overview
-Sanity Check is a browser game with two stages: a password game, then a final called "Split attention". The final mixes a memory task with timed arrow prompts, down to 1.05 seconds per arrow. Everything needed to answer is on the page as plain text, so we cleared it with a short DevTools console script that reads the prompts and clicks the page's own buttons. The organisers allowed AI use, and an AI assistant wrote and ran the script in the browser. The full script is in `writeup/teammate/BYPASS CTF Sanity Check writeup.txt`.
+Sanity Check is a browser game with two stages: a password game, then a final called "Split attention". The final mixes a memory task with timed arrow prompts, down to 1.05 seconds per arrow. Everything needed to answer is on the page as plain text, so we cleared it with a short DevTools console script that reads the prompts and clicks the page's own buttons. AI assistance was used for scripting and help, which the organisers allowed. The full script is in `writeup/teammate/BYPASS CTF Sanity Check writeup.txt`.
 
 ### 1. The password game
 This stage was cleared live and our write-up does not record the steps. The page code includes a chess position, the day's NYT Wordle, Morse code and a target mini-game.

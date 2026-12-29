@@ -4,4 +4,4 @@ A portable recorder recovered from a deserted cabin contains a series of short t
 
 Flag format: BYPASS_CTF{...}
 
-the .wav is present, i don't remember what the .bin is for, i genuinely don't. it may have been with the challenge or AI made it or teammate sent it or it was there and now they removed from platform so it isn't. Let's call this phrase uncertain throughout this markdown file.
+The .wav is the handout. We are not certain where the .bin came from.

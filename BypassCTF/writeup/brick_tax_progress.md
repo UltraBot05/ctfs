@@ -28,6 +28,6 @@ WALL ORDER / FIRST U16 BE RECEIPT LENGTH
 ## TODO
 - Decode 10x10 stones per spec -> U16 serial stream -> receipt (flag BYPASS_CTF{...}).
 
-## Artifacts (scratchpad)
+## Artifacts
 - um.npy, val_aligned.npy (aligned 2-bit layers, 353x353)
 - gridU/gridV/gridD.npy (stone region 240x240), stones.npy (10x10x24x24 binary diff)

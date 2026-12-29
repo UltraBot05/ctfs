@@ -33,14 +33,14 @@ Target: http://20.207.193.56:8796  (edge = `continuum-edge`; API = Flask/Werkzeu
 - Loopback (via 127.1) exposes ONLY ports 3000 (app) and 9000 (orchestrator) — full-ish reliable scan.
   Same content as network access; no backoffice service on loopback.
 - No admin/backoffice route found on edge via common.txt (0 hits). raft.txt brute with admin cookie
-  was KILLED before finishing — **re-run to completion** (`scratchpad/.../343618108490/scratchpad/raftadm.py`).
+  was KILLED before finishing — **re-run to completion** (`raftadm.py`).
 - Flask routes confirmed: /api/login, /api/register, /api/probe, /api/invite/accept only.
   Edge static: /, /dashboard, /static/app.js. orchestrator:9000: /config,/health,/assets/app.js.map.
 - X-Release request header is ignored (edge always stamps GA).
 
 ## Best remaining leads (untested to completion)
 1. Finish the **raft brute with the admin cookie** (hidden admin route returning 404 to non-admins).
-2. **Blind SQLi DB exfil** via the `kid` boolean oracle (dumper at scratchpad `sqli.py`): dump
+2. **Blind SQLi DB exfil** via the `kid` boolean oracle (dumper: `sqli.py`): dump
    `sqlite_master` to find a flag/backoffice table or extra signing_keys. Oracle: UNION returns 'k'
    (key I control) iff condition true → probe 200, else 403. NOTE: high concurrency makes the probe
    return "operator role required" (rate-limit/flakiness) → use LOW concurrency.
@@ -48,7 +48,6 @@ Target: http://20.207.193.56:8796  (edge = `continuum-edge`; API = Flask/Werkzeu
    routes that 404 via the hostname). Themed names tried, none hit; needs a full wordlist pass.
 
 ## Working scripts
-Session scratchpad: `C:\Users\B3ast\AppData\Local\Temp\claude\s\343618108490\scratchpad\`
 - `live.py` — client + `optok()` (SQLi-kid operator) + `probe()`
 - `invite.py`/`boff.py` — forge invite, get admin cookie
 - `sqli.py` — blind SQLi dumper (run `python sqli.py schema`)

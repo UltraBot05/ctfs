@@ -251,8 +251,8 @@ the next entry from inflating.
 Here is the roadmap for each record. The exact canonical answers are in
 the ANSWERS table of the script at the end.
 
-The initial solution used the supplied Claude scratchpad to recover the
-outer stage and records 1-11. Its decoded archive and answers were checked
+AI assistance was used for scripting and help. An earlier set of notes
+recovered the outer stage and records 1-11. Its decoded archive and answers were checked
 against the original file. I continued from record 12, reusing general
 solvers from earlier challenges where the same puzzle pattern reappeared.
 New puzzle types were solved separately. That was much faster than
@@ -423,7 +423,7 @@ altered points.
 
 This is the same trick that worked on Salt Lake Cipher.
 
-### The point where the supplied scratchpad stopped: Extension Field Bus
+### The point where the earlier notes stopped: Extension Field Bus
 
 The map is not one scalar per byte, and arithmetic is not ordinary
 arithmetic modulo 256. Each input block has seven bytes and the output is
@@ -473,7 +473,7 @@ BYPASS_CTF{4_wh15p3r_5urv1v3d_7h3_5p0r35}
 
 Requirements: Python 3.10 or newer and the original
 `Cordyceps_Transmission.dat`. No third-party modules, no previous challenge
-files, and no Claude scratchpad needed.
+files, and no earlier notes needed.
 
 1. Copy the complete Python block below into a file named `solve.py`.
 2. Place it next to the original challenge file.

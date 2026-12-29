@@ -106,7 +106,7 @@ import struct, json, hashlib, hmac, zlib, base64
 
 BMP   = r"PATH\TO\A_Photograph_for_Sarah.bmp"
 TOKEN = "77a4226f5c81947caccc5addfaefaa10e1129e02ff8910ce05c4510aca1e4a3d6e8535bc6d528efc"
-SCR   = r"PATH\TO\scratchpad"   # where you keep ansNN.txt files
+SCR   = r"PATH\TO\answers"   # where you keep ansNN.txt files
 
 def load_notebook():
     data = open(BMP, 'rb').read()

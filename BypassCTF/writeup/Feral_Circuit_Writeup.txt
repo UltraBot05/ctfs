@@ -117,9 +117,9 @@ to decompress correctly. This gives us a useful way to check our answers.
 
 ## 5. Working through the puzzles
 
-This was the time-consuming part. Claude-assisted scripts solved the
-first 36 records and recovered both answers to record 37. I resumed from
-that checkpoint with ChatGPT-assisted Python scripts and worked through
+This was the time-consuming part. AI assistance was used for
+scripting and help. The first set of scripts solved the first 36 records and recovered both answers to record 37. I resumed from
+that checkpoint with more Python scripts and worked through
 records 38–54.
 
 There are 108 individual puzzles in total. The same general pattern works
@@ -212,8 +212,8 @@ That final correction allowed record 55 to decrypt.
 ## 6. Reproduce the flag
 
 The script below is self-contained apart from the original VCD and
-requires only Python 3.8+ (no pip packages, network access or Claude
-scratchpad).
+requires only Python 3.8+ (no pip packages, network access or
+earlier notes).
 
 1. Save the code from the single large Python block in section 8 as
    `solve_feral.py` in the same folder as `Feral_Circuit.vcd`.

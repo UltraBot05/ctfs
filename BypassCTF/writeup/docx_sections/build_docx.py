@@ -259,7 +259,8 @@ p = doc.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_fo
 r = p.add_run(f"Team {TEAM}"); r.font.size = Pt(14)
 para(f"{len(secs)} challenges. Each one starts on its own page with the challenge description, a link "
      "to the handout files, our solution and the flag. Code shown here is the part of each solver that "
-     "matters. The longer write-ups and the solvers we kept are in the repository:")
+     "matters. AI assistance was used for scripting and help. The longer write-ups and the solvers "
+     "we kept are in the repository:")
 hyperlink(doc.add_paragraph(), f"{REPO}/tree/main/BypassCTF/writeup", f"{REPO}/tree/main/BypassCTF/writeup")
 table(["#", "Category", "Challenge", "Flag"],
       [[str(i), s["category"], s["title"], s["flag"]] for i, s in enumerate(secs, 1)],

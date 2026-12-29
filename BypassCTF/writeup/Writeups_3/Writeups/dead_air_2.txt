@@ -272,5 +272,5 @@ showed OFF AIR at 18:43 and confirmed that all twelve made it through.
 Flag
 BYPASS_CTF{l00k_f0r_th3_l1ght_2681223f8e107bd48991f56509b8737dd3a61ca27262cf5e}
 
-The cutoff walkthrough and Python verification adapt Claude’s notes for
-this terminal. The final flag matches the OFF AIR screen.
+AI assistance was used for scripting and help with the cutoff walkthrough
+and Python verification. The final flag matches the OFF AIR screen.

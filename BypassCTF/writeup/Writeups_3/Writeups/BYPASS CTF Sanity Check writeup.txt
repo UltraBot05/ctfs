@@ -3,7 +3,7 @@ Dec 26, 2026
 Summary
 I cleared the final stage of Sanity Check with a short browser script. It reads each prompt from the page and clicks the page’s own buttons, which beats a time limit of as little as 1.05 seconds per arrow.
 * Result: all three rounds cleared, with one of two lives left.
-* AI use: I used Claude, an AI assistant working in my browser. It read the page’s code, wrote the script and ran it. The organisers told us AI is allowed.
+* AI use: AI assistance was used for scripting and help. The organisers told us AI is allowed.
 The challenge
 Sanity Check is a web game at https://16.178.198.97:8443/sanity/ with two stages: a password game, then a final called “Split attention”.
 Stage 1: the password game

@@ -33,7 +33,7 @@ After finding the proper positions and orientations, read the characters beneath
 
 ![Reduced visual reference of the map](atlas_visual_reference.png)
 
-*Image note:* This is the downscaled visual reference recovered from the earlier scratchpad, not the original byte-for-byte PNG. It is for understanding the map only. The hidden encrypted records were preserved separately in `aster_record_chunks.zip`.
+*Image note:* This is the downscaled visual reference recovered from our earlier notes, not the original byte-for-byte PNG. It is for understanding the map only. The hidden encrypted records were preserved separately in `aster_record_chunks.zip`.
 
 ## Stage 2 — The hidden records
 

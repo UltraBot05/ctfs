@@ -7,6 +7,8 @@ Team Buff Jesus solved 86 challenges. All of them are written up in one document
 
 Download the PDF to use its "Here" links. GitHub's preview does not support links inside PDFs. The same links are in the challenge list below.
 
+AI assistance was used for scripting and help.
+
 ## Folders
 
 - `chall/<category>/<challenge>/` has the handout files and the challenge description.

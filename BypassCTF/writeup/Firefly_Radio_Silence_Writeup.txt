@@ -97,8 +97,8 @@ Each decrypted layer is itself "NRC4"-framed: a magic "NRC4" then one-or-more
 each (32 total); layer 17 is the 46-byte terminal = the flag (printed raw, NOT
 parsed).
 
-Driver: scratchpad/drv.py  (reads answers_layers.json, chains forward).
-All 32 solvers: scratchpad/solve_p1.py .. solve_p32.py (copies in firefly_wip/).
+Driver: firefly_wip/drv.py  (reads answers_layers.json, chains forward).
+All 32 solvers: firefly_wip/solve_p1.py .. solve_p32.py.
 
 --------------------------------------------------------------------------------
 THE 32 INNER PUZZLES  (layer : name : technique : answer)
@@ -222,7 +222,7 @@ KEY LESSONS
   4. Error-correcting algebra recurs: GF(2)/GF(257)/GF(65537) linear solves,
      RANSAC/Berlekamp-Welch, Reed-Solomon, polynomial sqrt. Build the toolkit once.
 
-TOOLING (scratchpad, mirrored in writeup/firefly_wip/):
+TOOLING (writeup/firefly_wip/):
   drv.py                 chain driver
   answers_layers.json    all 32 canonical answers (16 layers x 2)
   dispatch.txt           Stage-2 DISPATCH token
